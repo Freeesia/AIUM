@@ -20,8 +20,9 @@ struct UsageCardView: View {
     @ViewBuilder
     private func cardContent(relativeTo referenceDate: Date) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let error = snapshot.errorMessage {
-                cardHeader(relativeTo: referenceDate)
+            if snapshot.isUnavailable, let error = snapshot.errorMessage {
+                Text(snapshot.provider.displayName)
+                    .font(.headline)
                 errorBanner(error)
             } else if dynamicTypeSize.isAccessibilitySize {
                 expandedUsageContent(relativeTo: referenceDate)
@@ -152,7 +153,13 @@ struct UsageCardView: View {
 
     @ViewBuilder
     private func staleIndicator(relativeTo referenceDate: Date) -> some View {
-        if referenceDate.timeIntervalSince(snapshot.fetchedAt) > 3600 {
+        if let error = snapshot.errorMessage {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .help(error)
+                .accessibilityLabel(Text(verbatim: error))
+        } else if referenceDate.timeIntervalSince(snapshot.fetchedAt) > 3600 {
             Image(systemName: "clock.badge.exclamationmark")
                 .font(.caption)
                 .foregroundStyle(.orange)

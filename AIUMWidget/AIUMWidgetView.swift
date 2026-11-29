@@ -49,14 +49,14 @@ struct AIUMSmallWidgetView: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
-                } else if snapshot.isStale {
+                } else if snapshot.isStale && snapshot.errorMessage == nil {
                     Image(systemName: "clock.badge.exclamationmark")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
             }
 
-            if let error = snapshot.errorMessage {
+            if snapshot.isUnavailable, let error = snapshot.errorMessage {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
                 Text(error)
@@ -99,8 +99,11 @@ struct AIUMSmallWidgetView: View {
                 resetInfo(resetAt: resetAt, style: .compact)
             }
 
-            if snapshot.errorMessage == nil {
-                updatedInfo(fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots))
+            if !snapshot.isUnavailable {
+                updatedInfo(
+                    fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots),
+                    failed: snapshot.errorMessage != nil
+                )
             }
         }
         .padding(12)
@@ -166,7 +169,7 @@ struct AIUMMediumWidgetView: View {
                 .lineLimit(1)
 
             if let snapshot {
-                if let error = snapshot.errorMessage {
+                if snapshot.isUnavailable, let error = snapshot.errorMessage {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                     Text(error)
@@ -201,7 +204,10 @@ struct AIUMMediumWidgetView: View {
                         }
                     }
 
-                    updatedInfo(fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots))
+                    updatedInfo(
+                        fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots),
+                        failed: snapshot.errorMessage != nil
+                    )
                 }
             } else {
                 Spacer(minLength: 0)
@@ -226,7 +232,7 @@ struct AIUMAccessoryCircularView: View {
 
     var body: some View {
         if let snapshot = entry.displaySnapshot {
-            if let errorMessage = snapshot.errorMessage {
+            if snapshot.isUnavailable, let errorMessage = snapshot.errorMessage {
                 unavailableGauge(
                     systemImage: "exclamationmark.triangle.fill",
                     accessibilityValue: errorMessage
@@ -236,7 +242,8 @@ struct AIUMAccessoryCircularView: View {
                     UsageRingsView(provider: snapshot.provider, snapshots: entry.snapshots)
                     updatedInfo(
                         fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots),
-                        style: .circular
+                        style: .circular,
+                        failed: snapshot.errorMessage != nil
                     )
                 }
                 .accessibilityElement(children: .combine)
@@ -247,7 +254,11 @@ struct AIUMAccessoryCircularView: View {
                     VStack(spacing: 1) {
                         Text(verbatim: snapshot.source == "demo" ? "D" : "\(Int(snapshot.usedPercent))%")
                             .font(.system(size: 12, weight: .bold))
-                        updatedInfo(fetchedAt: snapshot.fetchedAt, style: .circular)
+                        updatedInfo(
+                            fetchedAt: snapshot.fetchedAt,
+                            style: .circular,
+                            failed: snapshot.errorMessage != nil
+                        )
                             .frame(width: 40)
                     }
                 }
@@ -285,7 +296,7 @@ struct AIUMAccessoryRectangularView: View {
 
     var body: some View {
         if let snapshot = entry.displaySnapshot {
-            if snapshot.errorMessage != nil {
+            if snapshot.isUnavailable {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(snapshot.provider.displayName)
                         .font(.caption2.bold())
@@ -304,7 +315,8 @@ struct AIUMAccessoryRectangularView: View {
                         Spacer(minLength: 0)
                         updatedInfo(
                             fetchedAt: displayedFetchDate(for: snapshot, in: entry.snapshots),
-                            style: .compact
+                            style: .compact,
+                            failed: snapshot.errorMessage != nil
                         )
                     }
                     .lineLimit(1)
@@ -330,7 +342,11 @@ struct AIUMAccessoryRectangularView: View {
                                 .font(.system(size: 9, weight: .bold))
                         }
                         Spacer(minLength: 0)
-                        updatedInfo(fetchedAt: snapshot.fetchedAt, style: .compact)
+                        updatedInfo(
+                            fetchedAt: snapshot.fetchedAt,
+                            style: .compact,
+                            failed: snapshot.errorMessage != nil
+                        )
                     }
                     if let resetAt = snapshot.resetAt {
                         resetSummary(resetAt: resetAt)
@@ -367,8 +383,13 @@ private enum UpdatedInfoStyle {
 
 /// Use the data's fetch date, not the entry date. Lock Screen labels use the
 /// app's minute precision so seconds never widen the text inside a gauge.
-private func updatedInfo(fetchedAt: Date, style: UpdatedInfoStyle = .full) -> some View {
-    Group {
+/// `failed` marks usage whose latest refresh failed.
+private func updatedInfo(fetchedAt: Date, style: UpdatedInfoStyle = .full, failed: Bool = false) -> some View {
+    HStack(spacing: 1) {
+        if failed {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        }
         switch style {
         case .full:
             Text("Updated \(fetchedAt, style: .relative) ago")
@@ -380,11 +401,12 @@ private func updatedInfo(fetchedAt: Date, style: UpdatedInfoStyle = .full) -> so
                 Group {
                     if style == .circular {
                         HStack(spacing: 1) {
-                            Image(systemName: "clock")
+                            if !failed {
+                                Image(systemName: "clock")
+                            }
                             Text(elapsed)
                         }
                         .fixedSize(horizontal: true, vertical: false)
-                        .frame(maxWidth: .infinity, alignment: .center)
                     } else {
                         Text(elapsed)
                     }
@@ -393,6 +415,7 @@ private func updatedInfo(fetchedAt: Date, style: UpdatedInfoStyle = .full) -> so
             }
         }
     }
+    .frame(maxWidth: style == .circular ? .infinity : nil, alignment: .center)
     .font(.system(size: style == .circular ? 7 : 9))
     .foregroundStyle(.secondary)
     .lineLimit(1)

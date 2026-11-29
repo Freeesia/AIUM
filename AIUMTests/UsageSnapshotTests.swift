@@ -198,6 +198,22 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertNil(selected.errorMessage)
     }
 
+    func testDisplaySnapshotKeepsFailedUsageWithHighestUsage() throws {
+        let fresh = UsageSnapshot(provider: .claudeCode, used: 10, limit: 100, source: "fresh")
+        let failed = UsageSnapshot(provider: .claudeCode, used: 80, limit: 100, source: "failed")
+            .failed(with: "Unavailable")
+        let unavailable = UsageSnapshot.error(provider: .claudeCode, message: "Unavailable")
+
+        let selected = try XCTUnwrap(UsageSnapshot.displaySnapshot(
+            from: [unavailable, fresh, failed],
+            for: .claudeCode
+        ))
+
+        XCTAssertEqual(selected.source, "failed")
+        XCTAssertEqual(selected.errorMessage, "Unavailable")
+        XCTAssertFalse(selected.isUnavailable)
+    }
+
     func testDisplaySnapshotReturnsErrorWhenNoSuccessfulSnapshotExists() throws {
         let error = UsageSnapshot.error(
             provider: .codex,

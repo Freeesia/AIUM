@@ -64,7 +64,8 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
     public let source: String
     /// When this snapshot was fetched.
     public let fetchedAt: Date
-    /// Non-nil when the last refresh returned an error.
+    /// Non-nil when the last refresh failed. The usage fields keep the values
+    /// from the last successful refresh, if there was one.
     public let errorMessage: String?
     /// Duration of the rate-limit window in minutes (nil for monthly).
     public let windowDurationMins: Int?
@@ -92,6 +93,11 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
 
     public var remainingPercent: Double {
         max(0, 100 - usedPercent)
+    }
+
+    /// True when a refresh failed before any usage was fetched.
+    public var isUnavailable: Bool {
+        errorMessage != nil && used == 0 && limit == 0
     }
 
     /// Localizes the provider-supplied unit at presentation time so persisted
@@ -150,14 +156,14 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
 
 extension UsageSnapshot {
     /// Returns the highest-usage snapshot for a provider.
-    /// Endpoint-specific failures do not hide usable data from another window.
+    /// A failure without usage is returned only when nothing else has usage.
     static func displaySnapshot(
         from snapshots: [UsageSnapshot],
         for provider: Provider
     ) -> UsageSnapshot? {
         let providerSnapshots = snapshots.filter { $0.provider == provider }
-        let successfulSnapshots = providerSnapshots.filter { $0.errorMessage == nil }
-        let candidates = successfulSnapshots.isEmpty ? providerSnapshots : successfulSnapshots
+        let availableSnapshots = providerSnapshots.filter { !$0.isUnavailable }
+        let candidates = availableSnapshots.isEmpty ? providerSnapshots : availableSnapshots
 
         return candidates.max { lhs, rhs in
             lhs.usedPercent < rhs.usedPercent
@@ -196,6 +202,26 @@ extension UsageSnapshot {
             unit: unit,
             source: source,
             errorMessage: message
+        )
+    }
+
+    /// Returns this snapshot with a failed refresh recorded on it.
+    func failed(with message: String) -> UsageSnapshot {
+        UsageSnapshot(
+            provider: provider,
+            accountId: accountId,
+            displayName: displayName,
+            planKind: planKind,
+            windowKind: windowKind,
+            used: used,
+            limit: limit,
+            resetAt: resetAt,
+            unit: unit,
+            source: source,
+            fetchedAt: fetchedAt,
+            errorMessage: message,
+            windowDurationMins: windowDurationMins,
+            resetCredits: resetCredits
         )
     }
 

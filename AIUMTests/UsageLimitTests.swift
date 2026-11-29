@@ -21,20 +21,20 @@ final class UsageLimitTests: XCTestCase {
         XCTAssertEqual(UsageLimit.weekly.snapshot(in: snapshots, for: .codex)?.usedPercent, 80)
     }
 
-    func testZeroUsageIsAvailableButUnknownAndFailedLimitsAreNot() {
+    func testZeroAndFailedUsageAreAvailableButUnknownLimitsAreNot() {
         let zero = snapshot(minutes: 5 * 60, used: 0)
-        let unavailable = UsageSnapshot(
+        let unknown = UsageSnapshot(
             provider: .codex, used: 0, limit: 0, source: "unknown",
             windowDurationMins: 7 * 24 * 60
         )
         let failed = UsageSnapshot(
-            provider: .codex, planKind: .codexPro, used: 0, limit: 100,
+            provider: .codex, planKind: .codexPro, used: 30, limit: 100,
             source: "failed", errorMessage: "Unavailable", windowDurationMins: 7 * 24 * 60
         )
-        let snapshots = [zero, unavailable, failed]
 
-        XCTAssertEqual(UsageLimit.fiveHour.snapshot(in: snapshots, for: .codex)?.usedPercent, 0)
-        XCTAssertNil(UsageLimit.weekly.snapshot(in: snapshots, for: .codex))
+        XCTAssertEqual(UsageLimit.fiveHour.snapshot(in: [zero, unknown, failed], for: .codex)?.usedPercent, 0)
+        XCTAssertEqual(UsageLimit.weekly.snapshot(in: [zero, unknown, failed], for: .codex)?.usedPercent, 30)
+        XCTAssertNil(UsageLimit.weekly.snapshot(in: [zero, unknown], for: .codex))
     }
 
     func testSelectsLatestMatchingSnapshotAndExcludesOtherProviders() {
