@@ -155,10 +155,10 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: sectionSpacing) {
             sectionHeader(provider: .codex)
             if codexAuthenticated {
-                if viewModel.codexSnapshots.isEmpty {
+                if visibleCodexSnapshots.isEmpty {
                     placeholderCard(provider: .codex)
                 } else {
-                    ForEach(viewModel.codexSnapshots) { snapshot in
+                    ForEach(visibleCodexSnapshots) { snapshot in
                         UsageCardView(snapshot: snapshot)
                     }
                 }
@@ -174,10 +174,10 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: sectionSpacing) {
             sectionHeader(provider: .claudeCode)
             if claudeCodeAuthenticated {
-                if viewModel.claudeCodeSnapshots.isEmpty {
+                if visibleClaudeCodeSnapshots.isEmpty {
                     placeholderCard(provider: .claudeCode)
                 } else {
-                    ForEach(viewModel.claudeCodeSnapshots) { snapshot in
+                    ForEach(visibleClaudeCodeSnapshots) { snapshot in
                         UsageCardView(snapshot: snapshot)
                     }
                 }
@@ -188,8 +188,20 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
+    // Provider-wide errors (sign-in or token refresh failures) are reported by
+    // the dashboard's error banner, so they are not repeated as usage cards.
+
+    private var visibleCodexSnapshots: [UsageSnapshot] {
+        viewModel.codexSnapshots.filter { !$0.isProviderLevelError }
+    }
+
+    private var visibleClaudeCodeSnapshots: [UsageSnapshot] {
+        viewModel.claudeCodeSnapshots.filter { !$0.isProviderLevelError }
+    }
+
     private var visibleGitHubSnapshots: [UsageSnapshot] {
         viewModel.githubSnapshots.filter { snapshot in
+            if snapshot.isProviderLevelError { return false }
             switch snapshot.planKind {
             case .aiCredits:
                 return showsGitHubAICredits

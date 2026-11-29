@@ -208,6 +208,14 @@ extension UsageSnapshot {
         )
     }
 
+    /// True for an error that applies to the whole provider (for example a
+    /// sign-in or token refresh failure) rather than to one usage window.
+    /// Such snapshots carry no real usage window, so the dashboard does not
+    /// show them as usage cards.
+    var isProviderLevelError: Bool {
+        errorMessage != nil && planKind == .unknown && windowDurationMins == nil
+    }
+
     var isStale: Bool {
         Date().timeIntervalSince(fetchedAt) > 3600
     }
