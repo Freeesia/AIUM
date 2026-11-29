@@ -198,30 +198,20 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertNil(selected.errorMessage)
     }
 
-    func testDisplaySnapshotPrefersProviderErrorOverStaleSuccess() throws {
-        let successful = UsageSnapshot(
-            provider: .codex,
-            used: 80,
-            limit: 100,
-            source: "successful",
-            fetchedAt: Date(timeIntervalSince1970: 100)
-        )
-        let authenticationError = UsageSnapshot(
-            provider: .codex,
-            planKind: .unknown,
-            used: 0,
-            limit: 0,
-            source: "error",
-            fetchedAt: Date(timeIntervalSince1970: 200),
-            errorMessage: "Authentication failed"
-        )
+    func testDisplaySnapshotKeepsFailedUsageWithHighestUsage() throws {
+        let fresh = UsageSnapshot(provider: .claudeCode, used: 10, limit: 100, source: "fresh")
+        let failed = UsageSnapshot(provider: .claudeCode, used: 80, limit: 100, source: "failed")
+            .failed(with: "Unavailable")
+        let unavailable = UsageSnapshot.error(provider: .claudeCode, message: "Unavailable")
 
         let selected = try XCTUnwrap(UsageSnapshot.displaySnapshot(
-            from: [successful, authenticationError],
-            for: .codex
+            from: [unavailable, fresh, failed],
+            for: .claudeCode
         ))
 
-        XCTAssertEqual(selected.errorMessage, "Authentication failed")
+        XCTAssertEqual(selected.source, "failed")
+        XCTAssertEqual(selected.errorMessage, "Unavailable")
+        XCTAssertFalse(selected.isUnavailable)
     }
 
     func testDisplaySnapshotReturnsErrorWhenNoSuccessfulSnapshotExists() throws {

@@ -445,7 +445,7 @@ final class CodexUsageResetTests: XCTestCase {
         XCTAssertNotNil(fixture.model.codexResetError)
     }
 
-    func testResetCardHidesForUnavailableOrInvalidCountsAndProviderErrors() throws {
+    func testResetCardHidesForUnavailableOrInvalidCounts() throws {
         let fixture = try Fixture()
         for count in [nil, 0, -1, 0.5, .infinity, .nan] as [Double?] {
             fixture.model.codexSnapshots = [UsageSnapshot(
@@ -455,8 +455,6 @@ final class CodexUsageResetTests: XCTestCase {
         }
         fixture.model.codexSnapshots = fixture.store.snapshots(for: .codex)
         XCTAssertEqual(fixture.model.codexResetCredits, 2)
-        fixture.model.codexSnapshots.append(.error(provider: .codex, message: "expired session"))
-        XCTAssertNil(fixture.model.codexResetCredits)
     }
 
     private nonisolated static func response(_ request: URLRequest, status: Int = 200, body: String) -> (HTTPURLResponse, Data) {

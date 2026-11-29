@@ -82,6 +82,36 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(loaded.first?.windowDurationMins, 7 * 24 * 60)
     }
 
+    @MainActor
+    func testReplaceKeepsCachedUsageForFailedEndpoint() {
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("usage-store-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let store = UsageStore(testingStoreURL: storeURL)
+        let premium = UsageSnapshot(
+            provider: .githubCopilot, accountId: "1", planKind: .premiumRequests,
+            used: 120, limit: 300, unit: "premium requests", source: "GitHub Billing API"
+        )
+        store.replace(provider: .githubCopilot, with: [premium])
+
+        store.replace(provider: .githubCopilot, with: [
+            .error(
+                provider: .githubCopilot, accountId: "1", planKind: .premiumRequests,
+                unit: "premium requests", source: "GitHub Billing API", message: "Unavailable"
+            ),
+            .error(
+                provider: .githubCopilot, accountId: "1", planKind: .aiCredits,
+                unit: "AI credits", source: "GitHub Billing API", message: "No AI credits"
+            ),
+        ])
+
+        let stored = store.snapshots(for: .githubCopilot)
+        let failedPremium = stored.first { $0.planKind == .premiumRequests }
+        XCTAssertEqual(failedPremium?.used, 120)
+        XCTAssertEqual(failedPremium?.errorMessage, "Unavailable")
+        XCTAssertTrue(stored.first { $0.planKind == .aiCredits }?.isUnavailable == true)
+    }
+
     private func repositoryRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

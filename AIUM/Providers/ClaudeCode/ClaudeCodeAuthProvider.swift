@@ -184,11 +184,27 @@ struct ClaudeCodeAccountProfile: Codable, Equatable, Sendable {
 }
 
 struct ClaudeCodeTokenPersistence: Sendable {
+    /// Identifies the underlying storage. Providers that share an identifier
+    /// share one refresh token and must not rotate it concurrently.
+    let id: String
     let load: @Sendable () throws -> ClaudeCodeTokenBundle?
     let save: @Sendable (ClaudeCodeTokenBundle) throws -> Void
     let delete: @Sendable () -> Void
 
+    init(
+        id: String = UUID().uuidString,
+        load: @escaping @Sendable () throws -> ClaudeCodeTokenBundle?,
+        save: @escaping @Sendable (ClaudeCodeTokenBundle) throws -> Void,
+        delete: @escaping @Sendable () -> Void
+    ) {
+        self.id = id
+        self.load = load
+        self.save = save
+        self.delete = delete
+    }
+
     static let keychain = ClaudeCodeTokenPersistence(
+        id: "keychain:\(ClaudeCodeOAuthConfig.keychainService):\(ClaudeCodeOAuthConfig.keychainAccount)",
         load: {
             try KeychainHelper.loadCodable(
                 ClaudeCodeTokenBundle.self,
@@ -248,12 +264,46 @@ struct ClaudeCodeTokenResponse: Decodable {
     }
 }
 
+// MARK: - Refresh Coordinator
+
+/// Serializes refresh-token rotation for every `ClaudeCodeAuthProvider` in the
+/// process that shares the same token storage.
+///
+/// The dashboard, the settings screen and background refresh each create their
+/// own provider. Claude rotates the refresh token on every refresh, so two
+/// providers refreshing with the same token at once leave one of them holding
+/// a token the server has already consumed, and reusing a consumed token can
+/// revoke the whole token family. Per-instance single-flight is not enough.
+actor ClaudeCodeTokenRefreshCoordinator {
+    static let shared = ClaudeCodeTokenRefreshCoordinator()
+
+    private var inFlight: [String: Task<ClaudeCodeTokenBundle, Error>] = [:]
+
+    /// Runs `operation` unless a refresh for `key` is already running, in which
+    /// case the caller waits for that refresh instead. The operation runs in an
+    /// unstructured task so cancelling a caller (for example an expiring
+    /// background task) cannot drop a rotated token before it is saved.
+    func refresh(
+        key: String,
+        operation: @escaping @Sendable () async throws -> ClaudeCodeTokenBundle
+    ) async throws -> ClaudeCodeTokenBundle {
+        if let existing = inFlight[key] {
+            return try await existing.value
+        }
+
+        let task = Task { try await operation() }
+        inFlight[key] = task
+        defer { inFlight[key] = nil }
+        return try await task.value
+    }
+}
+
 // MARK: - Auth Provider
 
-/// Handles Claude Code authorization-code sign-in and token refresh with single-flight protection.
+/// Handles Claude Code authorization-code sign-in and token refresh with
+/// process-wide single-flight protection.
 actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
     private var _tokenBundle: ClaudeCodeTokenBundle?
-    private var refreshTask: Task<ClaudeCodeTokenBundle, Error>?
     private let session: URLSession
     private let clientIdProvider: @Sendable () -> String?
     private let pkceGenerator: @Sendable () -> ClaudeCodePKCE
@@ -352,34 +402,24 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
     // MARK: - Token Refresh (single-flight)
 
     /// Returns a valid access token, refreshing if necessary.
-    /// Uses single-flight to prevent concurrent refresh races.
+    /// Refreshes are serialized across every provider sharing the same token
+    /// storage, because each refresh consumes the stored refresh token.
     func validAccessToken() async throws -> String {
-        guard var bundle = try synchronizedTokenBundle() else {
+        guard let bundle = try synchronizedTokenBundle() else {
             throw ClaudeCodeAuthError.notAuthenticated
         }
 
         guard bundle.isExpired else { return bundle.accessToken }
 
-        // Single-flight: if a refresh is already in progress, await it.
-        if let existing = refreshTask {
-            let refreshed = try await existing.value
-            return refreshed.accessToken
+        let refreshed = try await ClaudeCodeTokenRefreshCoordinator.shared.refresh(key: persistence.id) {
+            try await self.refreshIfStillNeeded(staleBundle: bundle)
         }
-
-        let task = Task<ClaudeCodeTokenBundle, Error> {
-            try await self.performRefresh(bundle: bundle)
-        }
-        refreshTask = task
-        defer { refreshTask = nil }
-
-        bundle = try await task.value
-        return bundle.accessToken
+        _tokenBundle = refreshed
+        return refreshed.accessToken
     }
 
     func logout() {
         _tokenBundle = nil
-        refreshTask?.cancel()
-        refreshTask = nil
         persistence.delete()
     }
 
@@ -428,6 +468,28 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
         )
     }
 
+    /// Refreshes the stored token unless another provider already did so while
+    /// this one was waiting, so a refresh token is never sent twice.
+    private func refreshIfStillNeeded(staleBundle: ClaudeCodeTokenBundle) async throws -> ClaudeCodeTokenBundle {
+        guard let current = try synchronizedTokenBundle() else {
+            throw ClaudeCodeAuthError.notAuthenticated
+        }
+        if !current.isExpired { return current }
+
+        do {
+            return try await performRefresh(bundle: current)
+        } catch {
+            // The token may have been rotated by someone else between the read
+            // above and the request; the stored token is then still usable.
+            if let latest = try? synchronizedTokenBundle(),
+               latest.refreshToken != current.refreshToken,
+               !latest.isExpired {
+                return latest
+            }
+            throw error
+        }
+    }
+
     private func performRefresh(bundle: ClaudeCodeTokenBundle) async throws -> ClaudeCodeTokenBundle {
         guard let clientId = clientIdProvider() else {
             throw ClaudeCodeAuthError.clientIdNotConfigured
@@ -456,6 +518,14 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
             throw ClaudeCodeAuthError.refreshFailed("unknown")
         }
         try validate(response: response, data: data)
+
+        // Do not overwrite a sign-out or a new sign-in that happened meanwhile.
+        guard let stored = try synchronizedTokenBundle() else {
+            throw ClaudeCodeAuthError.notAuthenticated
+        }
+        if stored.refreshToken != bundle.refreshToken {
+            return stored
+        }
 
         let accountId = tokenResponse.account?.uuid
         let updated = ClaudeCodeTokenBundle(

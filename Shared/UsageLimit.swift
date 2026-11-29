@@ -21,7 +21,6 @@ enum UsageLimit: Int, CaseIterable, Identifiable {
     func snapshot(in snapshots: [UsageSnapshot], for provider: Provider) -> UsageSnapshot? {
         snapshots.filter { snapshot in
             guard snapshot.provider == provider,
-                  snapshot.errorMessage == nil,
                   snapshot.limit > 0,
                   snapshot.usedPercent.isFinite else { return false }
 

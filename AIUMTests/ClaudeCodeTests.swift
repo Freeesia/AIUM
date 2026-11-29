@@ -207,6 +207,107 @@ final class ClaudeCodeTests: XCTestCase {
         XCTAssertFalse(saved.isExpired)
     }
 
+    func testConcurrentRefreshesFromSeparateProvidersSendRefreshTokenOnce() async throws {
+        let refreshTokensSent = LockedValue<[String]>([])
+        ClaudeCodeMockURLProtocol.requestHandler = { request in
+            let body = Self.jsonBody(of: request)
+            refreshTokensSent.set(refreshTokensSent.get() + [body["refresh_token"] as? String ?? ""])
+            // Keep the first refresh in flight while the other provider asks.
+            Thread.sleep(forTimeInterval: 0.2)
+            return (Self.httpResponse(for: request), Data("""
+            { "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600 }
+            """.utf8))
+        }
+        let persistence = inMemoryPersistence()
+        try persistence.save(ClaudeCodeTokenBundle(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            expiresAt: Date().addingTimeInterval(-10)
+        ))
+        // The dashboard, settings and background refresh each own a provider.
+        let dashboard = makeAuthProvider(persistence: persistence)
+        let settings = makeAuthProvider(persistence: persistence)
+
+        async let dashboardToken = dashboard.validAccessToken()
+        async let settingsToken = settings.validAccessToken()
+        let tokens = try await [dashboardToken, settingsToken]
+
+        XCTAssertEqual(tokens, ["new-access", "new-access"])
+        XCTAssertEqual(refreshTokensSent.get(), ["old-refresh"])
+        XCTAssertEqual(try persistence.load()?.refreshToken, "new-refresh")
+    }
+
+    func testRefreshUsesTokenAlreadyRotatedByAnotherProvider() async throws {
+        let refreshCount = LockedValue(0)
+        ClaudeCodeMockURLProtocol.requestHandler = { request in
+            refreshCount.set(refreshCount.get() + 1)
+            return (Self.httpResponse(for: request), Data("""
+            { "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600 }
+            """.utf8))
+        }
+        let persistence = inMemoryPersistence()
+        try persistence.save(ClaudeCodeTokenBundle(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            expiresAt: Date().addingTimeInterval(-10)
+        ))
+        let first = makeAuthProvider(persistence: persistence)
+        let second = makeAuthProvider(persistence: persistence)
+
+        _ = try await first.validAccessToken()
+        let token = try await second.validAccessToken()
+
+        XCTAssertEqual(token, "new-access")
+        XCTAssertEqual(refreshCount.get(), 1)
+    }
+
+    func testRefreshFailureIsReportedWhenNoNewerTokenExists() async throws {
+        ClaudeCodeMockURLProtocol.requestHandler = { request in
+            (Self.httpResponse(for: request, statusCode: 400), Data("""
+            { "error": "invalid_grant", "error_description": "Refresh token not found or invalid" }
+            """.utf8))
+        }
+        let persistence = inMemoryPersistence()
+        try persistence.save(ClaudeCodeTokenBundle(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            expiresAt: Date().addingTimeInterval(-10)
+        ))
+        let provider = makeAuthProvider(persistence: persistence)
+
+        do {
+            _ = try await provider.validAccessToken()
+            XCTFail("Expected refresh to fail")
+        } catch let error as ClaudeCodeAuthError {
+            XCTAssertEqual(error, .refreshFailed("Refresh token not found or invalid"))
+        }
+        XCTAssertEqual(try persistence.load()?.refreshToken, "old-refresh")
+    }
+
+    func testRefreshAfterSignOutDoesNotRestoreTokens() async throws {
+        let persistence = inMemoryPersistence()
+        ClaudeCodeMockURLProtocol.requestHandler = { request in
+            persistence.delete()
+            return (Self.httpResponse(for: request), Data("""
+            { "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600 }
+            """.utf8))
+        }
+        try persistence.save(ClaudeCodeTokenBundle(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            expiresAt: Date().addingTimeInterval(-10)
+        ))
+        let provider = makeAuthProvider(persistence: persistence)
+
+        do {
+            _ = try await provider.validAccessToken()
+            XCTFail("Expected refresh to report the sign-out")
+        } catch let error as ClaudeCodeAuthError {
+            XCTAssertEqual(error, .notAuthenticated)
+        }
+        XCTAssertNil(try persistence.load())
+    }
+
     // MARK: - Account profile
 
     func testProfileNamePrefersDisplayNameThenFullNameAndNeverEmail() throws {

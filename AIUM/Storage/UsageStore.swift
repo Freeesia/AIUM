@@ -81,11 +81,29 @@ final class UsageStore: ObservableObject {
         snapshots.filter { $0.provider == provider }
     }
 
-    /// Replaces all cached snapshots for one provider.
+    /// Replaces all cached snapshots for one provider. A snapshot that reports
+    /// a failure keeps the cached usage for the same window.
     func replace(provider: Provider, with newSnapshots: [UsageSnapshot]) {
+        let cached = snapshots(for: provider)
+        let merged = newSnapshots.map { snapshot in
+            guard let message = snapshot.errorMessage,
+                  let previous = cached.first(where: { $0.id == snapshot.id }) else { return snapshot }
+            return previous.failed(with: message)
+        }
         snapshots.removeAll { $0.provider == provider }
-        snapshots.append(contentsOf: newSnapshots)
+        snapshots.append(contentsOf: merged)
         persist()
+    }
+
+    /// Records a failed refresh on the provider's cached usage.
+    func recordFailure(provider: Provider, message: String) {
+        let cached = snapshots(for: provider)
+        replace(
+            provider: provider,
+            with: cached.isEmpty
+                ? [.error(provider: provider, message: message)]
+                : cached.map { $0.failed(with: message) }
+        )
     }
 
     /// Clears cached snapshots for a provider (e.g. on logout).
