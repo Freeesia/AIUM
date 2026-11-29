@@ -46,7 +46,8 @@ final class UsageRefreshServiceTests: XCTestCase {
 
         XCTAssertFalse(result.isSuccess)
         XCTAssertTrue(result.errorMessage?.contains("credentials unavailable") == true)
-        XCTAssertEqual(store.snapshots(for: .githubCopilot).last?.errorMessage, "credentials unavailable")
+        XCTAssertEqual(store.snapshots(for: .githubCopilot).count, 1)
+        XCTAssertNil(store.snapshots(for: .githubCopilot).first?.errorMessage)
     }
 
     func testSignedOutProviderWithoutCacheIsSkipped() async {
@@ -125,12 +126,13 @@ final class UsageRefreshServiceTests: XCTestCase {
         XCTAssertEqual(store.snapshots(for: .codex).count, 1)
     }
 
-    func testClaudeCodeFailureAddsErrorSnapshotWithoutTouchingOtherProviders() async {
+    func testClaudeCodeFailureKeepsCachedUsageWithoutTouchingOtherProviders() async {
         let storeURL = temporaryStoreURL()
         defer { try? FileManager.default.removeItem(at: storeURL) }
 
         let store = UsageStore(testingStoreURL: storeURL)
         store.upsert(snapshot(provider: .codex))
+        store.upsert(snapshot(provider: .claudeCode))
         let service = UsageRefreshService(
             usageStore: store,
             resolver: StubUsageProviderResolver(
@@ -153,11 +155,7 @@ final class UsageRefreshServiceTests: XCTestCase {
         XCTAssertEqual(result.errorMessage, "credentials unavailable")
         let claudeCode = store.snapshots(for: .claudeCode)
         XCTAssertEqual(claudeCode.count, 1)
-        XCTAssertEqual(claudeCode.first?.errorMessage, "credentials unavailable")
-        XCTAssertEqual(
-            UsageSnapshot.displaySnapshot(from: store.snapshots, for: .claudeCode)?.errorMessage,
-            "credentials unavailable"
-        )
+        XCTAssertNil(claudeCode.first?.errorMessage)
         XCTAssertEqual(store.snapshots(for: .codex).count, 1)
         XCTAssertNil(store.snapshots(for: .codex).first?.errorMessage)
     }

@@ -198,32 +198,6 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertNil(selected.errorMessage)
     }
 
-    func testDisplaySnapshotPrefersProviderErrorOverStaleSuccess() throws {
-        let successful = UsageSnapshot(
-            provider: .codex,
-            used: 80,
-            limit: 100,
-            source: "successful",
-            fetchedAt: Date(timeIntervalSince1970: 100)
-        )
-        let authenticationError = UsageSnapshot(
-            provider: .codex,
-            planKind: .unknown,
-            used: 0,
-            limit: 0,
-            source: "error",
-            fetchedAt: Date(timeIntervalSince1970: 200),
-            errorMessage: "Authentication failed"
-        )
-
-        let selected = try XCTUnwrap(UsageSnapshot.displaySnapshot(
-            from: [successful, authenticationError],
-            for: .codex
-        ))
-
-        XCTAssertEqual(selected.errorMessage, "Authentication failed")
-    }
-
     func testDisplaySnapshotReturnsErrorWhenNoSuccessfulSnapshotExists() throws {
         let error = UsageSnapshot.error(
             provider: .codex,
@@ -248,32 +222,5 @@ final class UsageSnapshotTests: XCTestCase {
         )
 
         XCTAssertNil(UsageSnapshot.displaySnapshot(from: [github], for: .codex))
-    }
-
-    // MARK: - Provider-level errors
-
-    func testRefreshFailureIsProviderLevelError() {
-        let snapshot = UsageSnapshot.error(provider: .claudeCode, message: "Refresh token not found or invalid")
-
-        XCTAssertTrue(snapshot.isProviderLevelError)
-    }
-
-    func testWindowAndEndpointSnapshotsAreNotProviderLevelErrors() {
-        let window = UsageSnapshot(
-            provider: .claudeCode,
-            windowKind: .custom,
-            used: 10,
-            limit: 100,
-            source: "test",
-            windowDurationMins: 5 * 60
-        )
-        let endpointError = UsageSnapshot.error(
-            provider: .githubCopilot,
-            planKind: .aiCredits,
-            message: "HTTP 500"
-        )
-
-        XCTAssertFalse(window.isProviderLevelError)
-        XCTAssertFalse(endpointError.isProviderLevelError)
     }
 }

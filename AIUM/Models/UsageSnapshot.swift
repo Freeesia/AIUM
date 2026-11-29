@@ -150,21 +150,12 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
 
 extension UsageSnapshot {
     /// Returns the highest-usage snapshot for a provider.
-    /// Provider-level failures take precedence so authentication and refresh
-    /// errors are not hidden by stale successful data. Endpoint-specific
-    /// failures do not hide usable data from another window.
+    /// Endpoint-specific failures do not hide usable data from another window.
     static func displaySnapshot(
         from snapshots: [UsageSnapshot],
         for provider: Provider
     ) -> UsageSnapshot? {
         let providerSnapshots = snapshots.filter { $0.provider == provider }
-        let providerErrors = providerSnapshots.filter {
-            $0.errorMessage != nil && $0.planKind == .unknown
-        }
-        if let latestProviderError = providerErrors.max(by: { $0.fetchedAt < $1.fetchedAt }) {
-            return latestProviderError
-        }
-
         let successfulSnapshots = providerSnapshots.filter { $0.errorMessage == nil }
         let candidates = successfulSnapshots.isEmpty ? providerSnapshots : successfulSnapshots
 
@@ -206,14 +197,6 @@ extension UsageSnapshot {
             source: source,
             errorMessage: message
         )
-    }
-
-    /// True for an error that applies to the whole provider (for example a
-    /// sign-in or token refresh failure) rather than to one usage window.
-    /// Such snapshots carry no real usage window, so the dashboard does not
-    /// show them as usage cards.
-    var isProviderLevelError: Bool {
-        errorMessage != nil && planKind == .unknown && windowDurationMins == nil
     }
 
     var isStale: Bool {

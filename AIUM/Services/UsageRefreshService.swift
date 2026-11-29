@@ -57,8 +57,7 @@ final class UsageRefreshService {
             usageStore.replace(provider: providerKind, with: snapshots)
             return nil
         } catch {
-            let errSnapshot = UsageSnapshot.error(provider: providerKind, message: error.localizedDescription)
-            usageStore.upsert(errSnapshot)
+            // Keep the last successful usage; the failure is reported to the caller.
             return error.localizedDescription
         }
     }
