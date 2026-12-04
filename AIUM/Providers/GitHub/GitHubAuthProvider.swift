@@ -276,10 +276,17 @@ actor GitHubAuthProvider: GitHubAuthProviding {
             throw GitHubAuthError.sessionExpired
         }
 
+        // A caller that was cancelled, such as an expiring background refresh,
+        // is about to be suspended. A refresh started now could rotate the
+        // token on GitHub and then lose the response before it is saved.
+        try Task.checkCancellation()
+
         nextRefreshID &+= 1
         let refreshID = nextRefreshID
         let task = Task {
-            try await self.rotateAccessToken(expectedRefreshToken: refreshToken)
+            try await BackgroundExecution.run(named: "GitHub token refresh") {
+                try await self.rotateAccessToken(expectedRefreshToken: refreshToken)
+            }
         }
         let refresh = InFlightRefresh(id: refreshID, task: task)
         inFlightRefresh = refresh
@@ -324,7 +331,11 @@ actor GitHubAuthProvider: GitHubAuthProviding {
             return refreshedBundle
         }
 
-        if tokenResponse.error == "bad_refresh_token" {
+        // GitHub answers a refresh token that was already used with
+        // `incorrect_client_credentials`, not `bad_refresh_token`. Neither can
+        // be retried; the user has to sign in again.
+        if tokenResponse.error == "bad_refresh_token"
+            || tokenResponse.error == "incorrect_client_credentials" {
             if let currentBundle = try tokenStore.load(),
                currentBundle.refreshToken != expectedRefreshToken,
                currentBundle.hasUsableCredentials() {

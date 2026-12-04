@@ -463,6 +463,92 @@ final class GitHubParsingTests: XCTestCase {
         XCTAssertNil(try store.load())
     }
 
+    func testAuthProviderEndsSessionForReusedRefreshToken() async throws {
+        let store = InMemoryGitHubTokenStore()
+        try store.save(GitHubTokenBundle(
+            accessToken: "ghu_expired",
+            accessTokenExpiresAt: Date().addingTimeInterval(-1),
+            refreshToken: "ghr_used",
+            refreshTokenExpiresAt: Date().addingTimeInterval(7200)
+        ))
+
+        // GitHub's answer when a refresh token that was already used is sent again.
+        MockURLProtocol.requestHandler = { request in
+            let response = HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            let payload = #"{"error":"incorrect_client_credentials","error_description":"The client_id and/or client_secret passed are incorrect."}"#
+            return (response, Data(payload.utf8))
+        }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let provider = GitHubAuthProvider(
+            session: URLSession(configuration: configuration),
+            clientIdProvider: { "Iv23.test-client" },
+            tokenStore: store
+        )
+
+        do {
+            _ = try await provider.validAccessToken()
+            XCTFail("A reused refresh token must end the session.")
+        } catch GitHubAuthError.sessionExpired {
+            // Expected.
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertNil(try store.load())
+    }
+
+    func testAuthProviderDoesNotStartRefreshForCancelledCaller() async throws {
+        let store = InMemoryGitHubTokenStore()
+        try store.save(GitHubTokenBundle(
+            accessToken: "ghu_expired",
+            accessTokenExpiresAt: Date().addingTimeInterval(-1),
+            refreshToken: "ghr_current",
+            refreshTokenExpiresAt: Date().addingTimeInterval(7200)
+        ))
+        let requestCounter = LockedCounter()
+        MockURLProtocol.requestHandler = { request in
+            requestCounter.increment()
+            let response = HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            let payload = #"{"access_token":"ghu_new","expires_in":28800,"refresh_token":"ghr_new","refresh_token_expires_in":15897600}"#
+            return (response, Data(payload.utf8))
+        }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let provider = GitHubAuthProvider(
+            session: URLSession(configuration: configuration),
+            clientIdProvider: { "Iv23.test-client" },
+            tokenStore: store
+        )
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await provider.validAccessToken()
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled caller must not start a refresh.")
+        } catch is CancellationError {
+            // Expected.
+        }
+
+        XCTAssertEqual(requestCounter.value, 0)
+        XCTAssertEqual(try store.load()?.refreshToken, "ghr_current")
+    }
+
     func testAuthProviderDoesNotRefreshCurrentUnexpiredTokenAfter401() async throws {
         let store = InMemoryGitHubTokenStore()
         try store.save(GitHubTokenBundle(
