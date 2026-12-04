@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 
 // MARK: - Configuration
@@ -303,6 +304,11 @@ actor ClaudeCodeTokenRefreshCoordinator {
 /// Handles Claude Code authorization-code sign-in and token refresh with
 /// process-wide single-flight protection.
 actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.studiofreesia.aium",
+        category: "ClaudeCodeAuth"
+    )
+
     private var _tokenBundle: ClaudeCodeTokenBundle?
     private let session: URLSession
     private let clientIdProvider: @Sendable () -> String?
@@ -411,8 +417,15 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
 
         guard bundle.isExpired else { return bundle.accessToken }
 
+        // A caller that was cancelled, such as an expiring background refresh,
+        // is about to be suspended. A refresh started now could rotate the
+        // token on the server and then lose the response before it is saved.
+        try Task.checkCancellation()
+
         let refreshed = try await ClaudeCodeTokenRefreshCoordinator.shared.refresh(key: persistence.id) {
-            try await self.refreshIfStillNeeded(staleBundle: bundle)
+            try await BackgroundExecution.run(named: "Claude Code token refresh") {
+                try await self.refreshIfStillNeeded(staleBundle: bundle)
+            }
         }
         _tokenBundle = refreshed
         return refreshed.accessToken
@@ -477,7 +490,9 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
         if !current.isExpired { return current }
 
         do {
-            return try await performRefresh(bundle: current)
+            let refreshed = try await performRefresh(bundle: current)
+            Self.logger.info("Claude Code token refresh succeeded")
+            return refreshed
         } catch {
             // The token may have been rotated by someone else between the read
             // above and the request; the stored token is then still usable.
@@ -486,6 +501,7 @@ actor ClaudeCodeAuthProvider: ClaudeCodeAuthProviding {
                !latest.isExpired {
                 return latest
             }
+            Self.logger.error("Claude Code token refresh failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
     }

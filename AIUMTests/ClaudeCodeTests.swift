@@ -284,6 +284,35 @@ final class ClaudeCodeTests: XCTestCase {
         XCTAssertEqual(try persistence.load()?.refreshToken, "old-refresh")
     }
 
+    func testCancelledCallerDoesNotStartRefresh() async throws {
+        let requestCount = LockedValue(0)
+        ClaudeCodeMockURLProtocol.requestHandler = { request in
+            requestCount.set(requestCount.get() + 1)
+            return (Self.httpResponse(for: request), Data("""
+            { "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600 }
+            """.utf8))
+        }
+        let persistence = inMemoryPersistence()
+        try persistence.save(ClaudeCodeTokenBundle(
+            accessToken: "old-access",
+            refreshToken: "old-refresh",
+            expiresAt: Date().addingTimeInterval(-10)
+        ))
+        let provider = makeAuthProvider(persistence: persistence)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await provider.validAccessToken()
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected the cancelled caller not to refresh")
+        } catch is CancellationError {}
+        XCTAssertEqual(requestCount.get(), 0)
+        XCTAssertEqual(try persistence.load()?.refreshToken, "old-refresh")
+    }
+
     func testRefreshAfterSignOutDoesNotRestoreTokens() async throws {
         let persistence = inMemoryPersistence()
         ClaudeCodeMockURLProtocol.requestHandler = { request in
