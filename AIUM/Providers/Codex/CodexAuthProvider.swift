@@ -21,7 +21,6 @@ struct CodexOAuthConfig {
     static let backendBaseURL = URL(string: "https://chatgpt.com/backend-api")!
     static let usageEndpointPath = "/wham/usage"
 
-    static let keychainService = "com.studiofreesia.aium"
     static let keychainAccount = "codex_token_bundle"
 
     static var clientId: String? {
@@ -79,28 +78,17 @@ struct CodexTokenPersistence: Sendable {
     let save: @Sendable (CodexTokenBundle) throws -> Void
     let delete: @Sendable () -> Void
 
-    static let keychain = CodexTokenPersistence(
-        load: {
-            try KeychainHelper.loadCodable(
-                CodexTokenBundle.self,
-                service: CodexOAuthConfig.keychainService,
-                account: CodexOAuthConfig.keychainAccount
-            )
-        },
-        save: { bundle in
-            try KeychainHelper.saveCodable(
-                bundle,
-                service: CodexOAuthConfig.keychainService,
-                account: CodexOAuthConfig.keychainAccount
-            )
-        },
-        delete: {
-            try? KeychainHelper.delete(
-                service: CodexOAuthConfig.keychainService,
-                account: CodexOAuthConfig.keychainAccount
-            )
-        }
-    )
+    static let keychain = stored(AccountKey(provider: .codex), in: .keychain)
+
+    /// Stores the credentials of one account.
+    static func stored(_ account: AccountKey, in storage: CredentialStorage) -> CodexTokenPersistence {
+        let name = account.credentialItemName
+        return CodexTokenPersistence(
+            load: { try storage.load(CodexTokenBundle.self, name: name) },
+            save: { try storage.save($0, name: name) },
+            delete: { try? storage.deleteItem(name) }
+        )
+    }
 }
 
 // MARK: - Account Identity
@@ -507,6 +495,12 @@ actor CodexAuthProvider: CodexAuthProviding {
             throw CodexAuthError.refreshFailed("unknown")
         }
         try validate(response: response, data: data)
+
+        // Do not overwrite a sign-out or a new sign-in that happened meanwhile.
+        guard let stored = try synchronizedTokenBundle() else {
+            throw CodexAuthError.notAuthenticated
+        }
+        guard stored.refreshToken == bundle.refreshToken else { return stored }
 
         let identity = CodexAccountIdentity.extract(
             accessToken: tokenResponse.accessToken,

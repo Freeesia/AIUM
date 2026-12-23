@@ -2,11 +2,14 @@ import Foundation
 
 // MARK: - Protocol
 
-/// Resolves the correct `UsageProvider` for a given `Provider` at runtime.
+/// Resolves the accounts of a provider and their `UsageProvider` at runtime.
 /// When demo mode is enabled, returns `DemoUsageProvider` instead of the
-/// real network-backed provider.
+/// real network-backed providers.
+@MainActor
 protocol UsageProviderResolving {
-    func provider(for provider: Provider) -> any UsageProvider
+    /// The signed-in accounts, in display order.
+    func accounts(for provider: Provider) async throws -> [AccountKey]
+    func usageProvider(for account: AccountKey) -> any UsageProvider
 }
 
 // MARK: - App Resolver
@@ -14,30 +17,25 @@ protocol UsageProviderResolving {
 /// Production resolver that checks `DemoModeStore` on every resolution.
 final class AppUsageProviderResolver: UsageProviderResolving {
     private let demoModeStore: DemoModeStore
-    private let githubProvider: any UsageProvider
-    private let codexProvider: any UsageProvider
-    private let claudeCodeProvider: any UsageProvider
+    private let registry: AccountRegistry
 
     init(
         demoModeStore: DemoModeStore = DemoModeStore(),
-        githubProvider: any UsageProvider = GitHubUsageProvider(),
-        codexProvider: any UsageProvider = PrivateCodexUsageProvider(),
-        claudeCodeProvider: any UsageProvider = PrivateClaudeCodeUsageProvider()
+        registry: AccountRegistry? = nil
     ) {
         self.demoModeStore = demoModeStore
-        self.githubProvider = githubProvider
-        self.codexProvider = codexProvider
-        self.claudeCodeProvider = claudeCodeProvider
+        self.registry = registry ?? .shared
     }
 
-    func provider(for provider: Provider) -> any UsageProvider {
-        if demoModeStore.isEnabled {
-            return DemoUsageProvider(provider: provider)
-        }
-        switch provider {
-        case .githubCopilot: return githubProvider
-        case .codex: return codexProvider
-        case .claudeCode: return claudeCodeProvider
-        }
+    func accounts(for provider: Provider) async throws -> [AccountKey] {
+        demoModeStore.isEnabled
+            ? [AccountKey(provider: provider)]
+            : try registry.signedInAccounts(for: provider)
+    }
+
+    func usageProvider(for account: AccountKey) -> any UsageProvider {
+        demoModeStore.isEnabled
+            ? DemoUsageProvider(provider: account.provider)
+            : registry.usageProvider(for: account)
     }
 }

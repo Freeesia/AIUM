@@ -1,14 +1,20 @@
 import Foundation
 
+struct DashboardAccount: Identifiable, Equatable {
+    let key: AccountKey
+    let name: String
+
+    var id: AccountKey { key }
+}
+
 @MainActor
 final class DashboardViewModel: ObservableObject {
     private static let codexResetCreditDetailsCacheDuration: TimeInterval = 60
 
     // MARK: - Published state
 
-    @Published var githubSnapshots: [UsageSnapshot] = []
-    @Published var codexSnapshots: [UsageSnapshot] = []
-    @Published var claudeCodeSnapshots: [UsageSnapshot] = []
+    @Published var snapshots: [UsageSnapshot] = []
+    @Published private(set) var accounts: [Provider: [DashboardAccount]] = [:]
     @Published private(set) var isResettingCodexUsage = false
     @Published private(set) var codexResetError: String?
     @Published private(set) var codexResetOutcome: CodexUsageResetOutcome?
@@ -26,12 +32,10 @@ final class DashboardViewModel: ObservableObject {
     private let usageStore: UsageStore
     private let refreshService: UsageRefreshService
     private let demoModeStore: DemoModeStore
-    private let githubProvider: GitHubUsageProvider
-    private let codexProvider: PrivateCodexUsageProvider
-    private let claudeCodeProvider: PrivateClaudeCodeUsageProvider
+    private let registry: AccountRegistry
     private let resetRequestStore: CodexResetRequestStore
     private let now: () -> Date
-    private var codexResetCreditDetailsAccountId: String?
+    private var codexResetCreditDetailsAccount: (key: AccountKey, accountId: String)?
     private var codexResetCreditDetailsFetchedAt: Date?
     private var codexResetCreditDetailsRequestID: UUID?
     private var periodicRefreshTask: Task<Void, Never>?
@@ -43,27 +47,22 @@ final class DashboardViewModel: ObservableObject {
     init(
         usageStore: UsageStore? = nil,
         demoModeStore: DemoModeStore = DemoModeStore(),
-        githubProvider: GitHubUsageProvider = GitHubUsageProvider(),
-        codexProvider: PrivateCodexUsageProvider = PrivateCodexUsageProvider(),
-        claudeCodeProvider: PrivateClaudeCodeUsageProvider = PrivateClaudeCodeUsageProvider(),
+        registry: AccountRegistry? = nil,
         resetRequestStore: CodexResetRequestStore? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         let resolvedUsageStore = usageStore ?? .shared
         self.usageStore = resolvedUsageStore
         self.demoModeStore = demoModeStore
-        self.githubProvider = githubProvider
-        self.codexProvider = codexProvider
-        self.claudeCodeProvider = claudeCodeProvider
+        let resolvedRegistry = registry ?? .shared
+        self.registry = resolvedRegistry
         self.resetRequestStore = resetRequestStore ?? CodexResetRequestStore()
         self.now = now
         self.refreshService = UsageRefreshService(
             usageStore: resolvedUsageStore,
             resolver: AppUsageProviderResolver(
                 demoModeStore: demoModeStore,
-                githubProvider: githubProvider,
-                codexProvider: codexProvider,
-                claudeCodeProvider: claudeCodeProvider
+                registry: resolvedRegistry
             )
         )
         loadFromStore()
@@ -75,35 +74,40 @@ final class DashboardViewModel: ObservableObject {
 
     // MARK: - Public
 
-    var codexResetCredits: Int? {
-        guard let snapshot = UsageSnapshot.displaySnapshot(from: codexSnapshots, for: .codex),
+    func snapshots(for account: AccountKey) -> [UsageSnapshot] {
+        snapshots.filter { $0.accountKey == account }
+    }
+
+    func codexResetCredits(for account: AccountKey) -> Int? {
+        guard let snapshot = UsageSnapshot.displaySnapshot(from: snapshots(for: account), for: .codex),
               snapshot.errorMessage == nil,
               let value = snapshot.resetCredits,
               let count = Int(exactly: value), count > 0 else { return nil }
         return count
     }
 
-    func prepareCodexUsageReset() async -> CodexUsageResetConfirmation? {
+    func prepareCodexUsageReset(for account: AccountKey) async -> CodexUsageResetConfirmation? {
         guard !isDemoMode, !demoModeStore.isEnabled,
               !isRefreshing, !isResettingCodexUsage,
-              let remainingCount = codexResetCredits else { return nil }
-        let identity = await codexProvider.accountIdentity
+              let remainingCount = codexResetCredits(for: account) else { return nil }
+        let identity = await registry.codexUsageProvider(for: account).accountIdentity
         guard !isRefreshing, !isResettingCodexUsage else { return nil }
         guard let accountId = identity.accountId,
-              codexSnapshots.contains(where: { $0.accountId == accountId }) else {
+              snapshots(for: account).contains(where: { $0.accountId == accountId }) else {
             invalidateCodexResetCreditDetails()
             lastError = String(localized: "Refresh Codex usage before resetting it.")
             return nil
         }
         codexResetError = nil
         codexResetOutcome = nil
-        if codexResetCreditDetailsAccountId != accountId {
+        if !ownsCodexResetCreditDetails(account, accountId: accountId) {
             invalidateCodexResetCreditDetails()
         }
         codexResetCreditDetailsError = nil
         codexResetCreditDetailsRequestID = nil
         isLoadingCodexResetCreditDetails = false
         return CodexUsageResetConfirmation(
+            account: account,
             accountId: accountId,
             accountDisplayName: identity.profileName,
             remainingCount: remainingCount
@@ -124,6 +128,7 @@ final class DashboardViewModel: ObservableObject {
             }
         }
 
+        let codexProvider = registry.codexUsageProvider(for: confirmation.account)
         let identity = await codexProvider.accountIdentity
         guard !Task.isCancelled, codexResetCreditDetailsRequestID == requestID else { return }
         guard identity.accountId == confirmation.accountId else {
@@ -131,14 +136,14 @@ final class DashboardViewModel: ObservableObject {
             codexResetCreditDetailsError = CodexUsageResetError.accountChanged.localizedDescription
             return
         }
-        if hasFreshCodexResetCreditDetails(for: confirmation.accountId) { return }
+        if hasFreshCodexResetCreditDetails(for: confirmation) { return }
 
         do {
             let details = try await codexProvider.fetchResetCreditDetails(accountId: confirmation.accountId)
             try Task.checkCancellation()
             guard codexResetCreditDetailsRequestID == requestID else { return }
             codexResetCreditDetails = details
-            codexResetCreditDetailsAccountId = confirmation.accountId
+            codexResetCreditDetailsAccount = (confirmation.account, confirmation.accountId)
             codexResetCreditDetailsFetchedAt = now()
         } catch {
             guard !Task.isCancelled, codexResetCreditDetailsRequestID == requestID else { return }
@@ -160,22 +165,25 @@ final class DashboardViewModel: ObservableObject {
         invalidateCodexResetCreditDetails()
         defer { isResettingCodexUsage = false }
 
-        let requestID = resetRequestStore.requestID(for: confirmation.accountId)
+        let account = confirmation.account
+        let codexProvider = registry.codexUsageProvider(for: account)
+        let requestID = resetRequestStore.requestID(for: confirmation)
         do {
             let outcome = try await codexProvider.resetUsage(
                 requestID: requestID,
                 accountId: confirmation.accountId
             )
-            resetRequestStore.clear(for: confirmation.accountId)
+            resetRequestStore.clear(for: confirmation)
             codexResetOutcome = outcome
 
             // The old limits and credit count no longer describe the account.
             // A refresh failure must not turn a completed reset into a retry.
-            usageStore.clear(provider: .codex)
+            usageStore.clear(account: account)
             loadFromStore()
             do {
                 let snapshots = try await codexProvider.fetchUsage()
-                usageStore.replace(provider: .codex, with: snapshots)
+                usageStore.replace(account: account, with: snapshots)
+                usageStore.arrange(accounts: registry.knownAccounts(for: .codex))
                 loadFromStore()
             } catch {
                 lastError = String(localized: "Could not refresh usage. Close this sheet and refresh the dashboard.")
@@ -195,8 +203,8 @@ final class DashboardViewModel: ObservableObject {
 
     func refreshIfNeeded() {
         guard !isRefreshing else { return }
-        let snapshots = githubSnapshots + codexSnapshots + claudeCodeSnapshots
-        guard snapshots.isEmpty || snapshots.contains(where: \.isStale) else { return }
+        let hasUnfetchedAccount = accounts.values.joined().contains { snapshots(for: $0.key).isEmpty }
+        guard snapshots.isEmpty || hasUnfetchedAccount || snapshots.contains(where: \.isStale) else { return }
         Task {
             await refreshNow(shouldReschedulePeriodicRefresh: true)
         }
@@ -235,26 +243,22 @@ final class DashboardViewModel: ObservableObject {
         nextRefreshAt = nil
     }
 
-    var githubIsAuthenticated: Bool {
-        get async {
-            if isDemoMode { return true }
-            return await githubProvider.isAuthenticated
+    /// Reloads which accounts are shown, for example after signing in or out.
+    func reloadAccounts() {
+        for provider in Provider.allCases {
+            if isDemoMode {
+                let names = usageStore.snapshots.accountNames(for: provider)
+                accounts[provider] = usageStore.accounts(for: provider)
+                    .map { DashboardAccount(key: $0, name: names[$0] ?? "") }
+            } else {
+                let names = registry.accountNames(for: provider)
+                accounts[provider] = registry.knownAccounts(for: provider)
+                    .map { DashboardAccount(key: $0, name: names[$0] ?? "") }
+            }
         }
-    }
-
-    var codexIsAuthenticated: Bool {
-        get async {
-            if isDemoMode { return true }
-            let isAuthenticated = await codexProvider.isAuthenticated
-            if !isAuthenticated { invalidateCodexResetCreditDetails() }
-            return isAuthenticated
-        }
-    }
-
-    var claudeCodeIsAuthenticated: Bool {
-        get async {
-            if isDemoMode { return true }
-            return await claudeCodeProvider.isAuthenticated
+        if let owner = codexResetCreditDetailsAccount?.key,
+           (try? registry.signedInAccounts(for: .codex))?.contains(owner) != true {
+            invalidateCodexResetCreditDetails()
         }
     }
 
@@ -268,32 +272,30 @@ final class DashboardViewModel: ObservableObject {
         if !wasEnabled && isEnabled {
             // Demo mode turned ON: populate store with demo snapshots
             let now = Date()
-            usageStore.replace(
-                provider: .githubCopilot,
-                with: DemoUsageDataFactory.snapshots(for: .githubCopilot, now: now)
-            )
-            usageStore.replace(
-                provider: .codex,
-                with: DemoUsageDataFactory.snapshots(for: .codex, now: now)
-            )
-            usageStore.replace(
-                provider: .claudeCode,
-                with: DemoUsageDataFactory.snapshots(for: .claudeCode, now: now)
-            )
+            for provider in Provider.allCases {
+                usageStore.clear(provider: provider)
+                usageStore.replace(
+                    account: AccountKey(provider: provider),
+                    with: DemoUsageDataFactory.snapshots(for: provider, now: now)
+                )
+            }
             loadFromStore()
         } else if wasEnabled && !isEnabled {
             // Demo mode turned OFF: clear the demo cache
-            usageStore.clear(provider: .githubCopilot)
-            usageStore.clear(provider: .codex)
-            usageStore.clear(provider: .claudeCode)
+            Provider.allCases.forEach(usageStore.clear(provider:))
             loadFromStore()
         }
     }
 
     // MARK: - Private
 
-    private func hasFreshCodexResetCreditDetails(for accountId: String) -> Bool {
-        guard codexResetCreditDetailsAccountId == accountId,
+    private func ownsCodexResetCreditDetails(_ account: AccountKey, accountId: String) -> Bool {
+        guard let owner = codexResetCreditDetailsAccount else { return false }
+        return owner.key == account && owner.accountId == accountId
+    }
+
+    private func hasFreshCodexResetCreditDetails(for confirmation: CodexUsageResetConfirmation) -> Bool {
+        guard ownsCodexResetCreditDetails(confirmation.account, accountId: confirmation.accountId),
               let details = codexResetCreditDetails,
               let fetchedAt = codexResetCreditDetailsFetchedAt else { return false }
         let currentDate = now()
@@ -306,7 +308,7 @@ final class DashboardViewModel: ObservableObject {
 
     private func invalidateCodexResetCreditDetails() {
         codexResetCreditDetails = nil
-        codexResetCreditDetailsAccountId = nil
+        codexResetCreditDetailsAccount = nil
         codexResetCreditDetailsFetchedAt = nil
         codexResetCreditDetailsRequestID = nil
         codexResetCreditDetailsError = nil
@@ -314,9 +316,8 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func loadFromStore() {
-        githubSnapshots = usageStore.snapshots(for: .githubCopilot)
-        codexSnapshots = usageStore.snapshots(for: .codex)
-        claudeCodeSnapshots = usageStore.snapshots(for: .claudeCode)
+        snapshots = usageStore.snapshots
+        reloadAccounts()
     }
 
     private func refreshNow(shouldReschedulePeriodicRefresh: Bool) async {

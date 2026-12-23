@@ -3,9 +3,6 @@ import SwiftUI
 struct DashboardView: View {
     @StateObject private var viewModel = DashboardViewModel()
     @State private var presentedSheet: DashboardSheet? = ScreenshotLaunchConfiguration.showSettings ? .settings : nil
-    @State private var githubAuthenticated = false
-    @State private var codexAuthenticated = false
-    @State private var claudeCodeAuthenticated = false
     @State private var displayDivision: ClosedRange<CGFloat>?
     @State private var hasReadDisplayDivision = false
     @AppStorage(AppSettings.githubAICreditsVisibleKey) private var showsGitHubAICredits = true
@@ -35,9 +32,9 @@ struct DashboardView: View {
                             division: displayDivision,
                             minimumColumnWidth: minimumProviderColumnWidth
                         ) {
-                            githubSection
-                            codexSection
-                            claudeCodeSection
+                            ForEach(Provider.allCases, id: \.self) { provider in
+                                providerSection(provider)
+                            }
                         }
                         .onGeometryChange(for: ClosedRange<CGFloat>?.self) { proxy in
                             DashboardColumnsLayout.verticalDivision(in: proxy)
@@ -96,15 +93,13 @@ struct DashboardView: View {
             .onChange(of: presentedSheet?.id) { oldID, _ in
                 guard oldID == DashboardSheet.settings.id else { return }
                 viewModel.reloadDemoMode()
-                Task {
-                    await updateAuthStatus()
-                    viewModel.restartPeriodicRefresh()
-                    viewModel.refresh()
-                }
+                viewModel.reloadAccounts()
+                viewModel.restartPeriodicRefresh()
+                viewModel.refresh()
             }
             .task {
                 viewModel.reloadDemoMode()
-                await updateAuthStatus()
+                viewModel.reloadAccounts()
                 viewModel.refreshIfNeeded()
                 viewModel.startPeriodicRefresh()
             }
@@ -114,7 +109,7 @@ struct DashboardView: View {
                 )
             ) { _ in
                 viewModel.reloadDemoMode()
-                Task { await updateAuthStatus() }
+                viewModel.reloadAccounts()
             }
             .refreshable {
                 viewModel.refresh()
@@ -131,65 +126,51 @@ struct DashboardView: View {
         return min(max(fittingColumns, 1), Provider.allCases.count)
     }
 
-    private var githubSection: some View {
-        VStack(alignment: .leading, spacing: sectionSpacing) {
-            sectionHeader(provider: .githubCopilot)
-            if githubAuthenticated {
-                if !showsGitHubAICredits && !showsGitHubPremiumRequests {
-                    hiddenUsageCard
-                } else if visibleGitHubSnapshots.isEmpty {
-                    placeholderCard(provider: .githubCopilot)
-                } else {
-                    ForEach(visibleGitHubSnapshots) { snapshot in
-                        UsageCardView(snapshot: snapshot)
-                    }
-                }
+    private func providerSection(_ provider: Provider) -> some View {
+        let accounts = viewModel.accounts[provider] ?? []
+
+        return VStack(alignment: .leading, spacing: sectionSpacing) {
+            sectionHeader(provider: provider)
+            if accounts.isEmpty {
+                NotSignedInCardView(provider: provider)
+            } else if provider == .githubCopilot, !showsGitHubAICredits, !showsGitHubPremiumRequests {
+                hiddenUsageCard
             } else {
-                NotSignedInCardView(provider: .githubCopilot)
+                ForEach(accounts) { account in
+                    if accounts.count > 1 {
+                        accountHeader(name: account.name)
+                    }
+                    accountUsage(account.key)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private var codexSection: some View {
-        VStack(alignment: .leading, spacing: sectionSpacing) {
-            sectionHeader(provider: .codex)
-            if codexAuthenticated {
-                if viewModel.codexSnapshots.isEmpty {
-                    placeholderCard(provider: .codex)
-                } else {
-                    ForEach(viewModel.codexSnapshots) { snapshot in
-                        UsageCardView(snapshot: snapshot)
-                    }
-                }
-                codexResetCreditsCard
-            } else {
-                NotSignedInCardView(provider: .codex)
+    @ViewBuilder
+    private func accountUsage(_ account: AccountKey) -> some View {
+        let snapshots = visibleSnapshots(for: account)
+        if snapshots.isEmpty {
+            placeholderCard
+        } else {
+            ForEach(snapshots) { snapshot in
+                UsageCardView(snapshot: snapshot)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var claudeCodeSection: some View {
-        VStack(alignment: .leading, spacing: sectionSpacing) {
-            sectionHeader(provider: .claudeCode)
-            if claudeCodeAuthenticated {
-                if viewModel.claudeCodeSnapshots.isEmpty {
-                    placeholderCard(provider: .claudeCode)
-                } else {
-                    ForEach(viewModel.claudeCodeSnapshots) { snapshot in
-                        UsageCardView(snapshot: snapshot)
-                    }
-                }
-            } else {
-                NotSignedInCardView(provider: .claudeCode)
-            }
+        if account.provider == .codex {
+            codexResetCreditsCard(for: account)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private var visibleGitHubSnapshots: [UsageSnapshot] {
-        viewModel.githubSnapshots.filter { snapshot in
+    private func accountHeader(name: String) -> some View {
+        Label(name, systemImage: "person.crop.circle")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func visibleSnapshots(for account: AccountKey) -> [UsageSnapshot] {
+        viewModel.snapshots(for: account).filter { snapshot in
             switch snapshot.planKind {
             case .aiCredits:
                 return showsGitHubAICredits
@@ -199,12 +180,6 @@ struct DashboardView: View {
                 return true
             }
         }
-    }
-
-    private func updateAuthStatus() async {
-        githubAuthenticated = await viewModel.githubIsAuthenticated
-        codexAuthenticated = await viewModel.codexIsAuthenticated
-        claudeCodeAuthenticated = await viewModel.claudeCodeIsAuthenticated
     }
 
     @ViewBuilder
@@ -234,8 +209,7 @@ struct DashboardView: View {
         }
     }
 
-    @ViewBuilder
-    private func placeholderCard(provider: Provider) -> some View {
+    private var placeholderCard: some View {
         VStack(spacing: 8) {
             ProgressView()
             Text("Loading…")
@@ -271,14 +245,14 @@ struct DashboardView: View {
     }
 
     @ViewBuilder
-    private var codexResetCreditsCard: some View {
-        if let resetCredits = viewModel.codexResetCredits, resetCredits > 0 {
+    private func codexResetCreditsCard(for account: AccountKey) -> some View {
+        if let resetCredits = viewModel.codexResetCredits(for: account), resetCredits > 0 {
             CodexResetCreditsCard(
                 remainingCount: resetCredits,
                 isDisabled: viewModel.isRefreshing || viewModel.isResettingCodexUsage || viewModel.isDemoMode
             ) {
                 Task {
-                    if let confirmation = await viewModel.prepareCodexUsageReset() {
+                    if let confirmation = await viewModel.prepareCodexUsageReset(for: account) {
                         presentedSheet = .codexReset(confirmation)
                     }
                 }

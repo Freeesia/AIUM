@@ -1,10 +1,5 @@
 import Foundation
 
-// MARK: - Settings Keys
-
-private let kAICreditLimit = "github_ai_credit_monthly_limit"
-private let kPremiumRequestLimit = "github_premium_request_monthly_limit"
-
 // MARK: - GitHub Usage Provider
 
 /// Fetches usage data from GitHub's billing APIs and normalizes into UsageSnapshot values.
@@ -16,23 +11,17 @@ actor GitHubUsageProvider: UsageProvider {
 
     private let authProvider: any GitHubAuthProviding
     private let apiClient: any GitHubAPIProviding
-
-    /// Manual override for AI Credit monthly allowance (0 = use API value).
-    var aiCreditMonthlyLimit: Double {
-        UserDefaults.standard.double(forKey: kAICreditLimit)
-    }
-
-    /// Manual override for Premium Request monthly allowance (0 = use API value).
-    var premiumRequestMonthlyLimit: Double {
-        UserDefaults.standard.double(forKey: kPremiumRequestLimit)
-    }
+    /// Manual monthly allowances (0 = not set).
+    private let limits: GitHubUsageLimits
 
     init(
-        authProvider: any GitHubAuthProviding = GitHubAuthProvider.shared,
-        apiClient: any GitHubAPIProviding = GitHubAPIClient()
+        authProvider: any GitHubAuthProviding = GitHubAuthProvider(),
+        apiClient: any GitHubAPIProviding = GitHubAPIClient(),
+        limits: GitHubUsageLimits = GitHubUsageLimits()
     ) {
         self.authProvider = authProvider
         self.apiClient = apiClient
+        self.limits = limits
     }
 
     // MARK: - UsageProvider
@@ -89,12 +78,7 @@ actor GitHubUsageProvider: UsageProvider {
 
         let used = response.usedQuantity
         // The current billing report exposes usage, not plan allowance.
-        let limit: Double
-        if aiCreditMonthlyLimit > 0 {
-            limit = aiCreditMonthlyLimit
-        } else {
-            limit = 0
-        }
+        let limit = max(0, limits.value(.aiCredits))
 
         return UsageSnapshot(
             provider: .githubCopilot,
@@ -121,12 +105,7 @@ actor GitHubUsageProvider: UsageProvider {
 
         let used = response.usedQuantity
         // The current billing report exposes usage, not plan allowance.
-        let limit: Double
-        if premiumRequestMonthlyLimit > 0 {
-            limit = premiumRequestMonthlyLimit
-        } else {
-            limit = 0
-        }
+        let limit = max(0, limits.value(.premiumRequests))
 
         return UsageSnapshot(
             provider: .githubCopilot,

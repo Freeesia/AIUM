@@ -49,6 +49,9 @@ public enum PlanKind: String, Codable, Sendable {
 public struct UsageSnapshot: Codable, Identifiable, Sendable {
     public let provider: Provider
     public let accountId: String?
+    /// Slot of the local account this usage belongs to, see `AccountKey`.
+    /// Nil in caches written before several accounts were supported.
+    public let accountSlot: String?
     public let displayName: String?
     public let planKind: PlanKind
     public let windowKind: WindowKind
@@ -77,7 +80,9 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
 
     public var id: String {
         [
-            provider.rawValue,
+            // Two local accounts can report the same account ID, such as
+            // members of one ChatGPT workspace.
+            accountKey.isLegacy ? provider.rawValue : accountKey.id,
             accountId ?? "default",
             planKind.rawValue,
             windowKind.rawValue,
@@ -122,6 +127,7 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
     public init(
         provider: Provider,
         accountId: String? = nil,
+        accountSlot: String? = nil,
         displayName: String? = nil,
         planKind: PlanKind = .unknown,
         windowKind: WindowKind = .monthly,
@@ -137,6 +143,7 @@ public struct UsageSnapshot: Codable, Identifiable, Sendable {
     ) {
         self.provider = provider
         self.accountId = accountId
+        self.accountSlot = accountSlot
         self.displayName = displayName
         self.planKind = planKind
         self.windowKind = windowKind
@@ -207,9 +214,19 @@ extension UsageSnapshot {
 
     /// Returns this snapshot with a failed refresh recorded on it.
     func failed(with message: String) -> UsageSnapshot {
+        copy(accountSlot: accountSlot, errorMessage: message)
+    }
+
+    /// Returns this snapshot tagged with the local account it was fetched for.
+    func assigned(to account: AccountKey) -> UsageSnapshot {
+        copy(accountSlot: account.slot, errorMessage: errorMessage)
+    }
+
+    private func copy(accountSlot: String?, errorMessage: String?) -> UsageSnapshot {
         UsageSnapshot(
             provider: provider,
             accountId: accountId,
+            accountSlot: accountSlot,
             displayName: displayName,
             planKind: planKind,
             windowKind: windowKind,
@@ -219,7 +236,7 @@ extension UsageSnapshot {
             unit: unit,
             source: source,
             fetchedAt: fetchedAt,
-            errorMessage: message,
+            errorMessage: errorMessage,
             windowDurationMins: windowDurationMins,
             resetCredits: resetCredits
         )

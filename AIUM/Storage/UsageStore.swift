@@ -81,32 +81,67 @@ final class UsageStore: ObservableObject {
         snapshots.filter { $0.provider == provider }
     }
 
-    /// Replaces all cached snapshots for one provider. A snapshot that reports
-    /// a failure keeps the cached usage for the same window.
-    func replace(provider: Provider, with newSnapshots: [UsageSnapshot]) {
-        let cached = snapshots(for: provider)
+    /// Returns all snapshots for one account.
+    func snapshots(for account: AccountKey) -> [UsageSnapshot] {
+        snapshots.filter { $0.accountKey == account }
+    }
+
+    /// Returns the accounts of a provider that have cached usage.
+    func accounts(for provider: Provider) -> [AccountKey] {
+        snapshots.accounts(for: provider)
+    }
+
+    /// Replaces all cached snapshots for one account, keeping its position. A
+    /// snapshot that reports a failure keeps the cached usage for the same window.
+    func replace(account: AccountKey, with newSnapshots: [UsageSnapshot]) {
+        let cached = snapshots(for: account)
         let merged = newSnapshots.map { snapshot in
+            let snapshot = snapshot.assigned(to: account)
             guard let message = snapshot.errorMessage,
                   let previous = cached.first(where: { $0.id == snapshot.id }) else { return snapshot }
             return previous.failed(with: message)
         }
-        snapshots.removeAll { $0.provider == provider }
-        snapshots.append(contentsOf: merged)
+        let index = snapshots.firstIndex { $0.accountKey == account } ?? snapshots.endIndex
+        snapshots.removeAll { $0.accountKey == account }
+        snapshots.insert(contentsOf: merged, at: index)
         persist()
     }
 
-    /// Records a failed refresh on the provider's cached usage.
-    func recordFailure(provider: Provider, message: String) {
-        let cached = snapshots(for: provider)
+    /// Records a failed refresh on the account's cached usage.
+    func recordFailure(account: AccountKey, message: String) {
+        let cached = snapshots(for: account)
         replace(
-            provider: provider,
+            account: account,
             with: cached.isEmpty
-                ? [.error(provider: provider, message: message)]
+                ? [.error(provider: account.provider, message: message)]
                 : cached.map { $0.failed(with: message) }
         )
     }
 
-    /// Clears cached snapshots for a provider (e.g. on logout).
+    /// Sorts cached usage by the given account order. Widgets show the first
+    /// account of a provider unless one is selected.
+    func arrange(accounts: [AccountKey]) {
+        let positions = Dictionary(uniqueKeysWithValues: accounts.enumerated().map { ($1, $0) })
+        let indices = snapshots.indices.filter { positions[snapshots[$0].accountKey] != nil }
+        let sorted = indices.sorted { lhs, rhs in
+            let left = positions[snapshots[lhs].accountKey] ?? 0
+            let right = positions[snapshots[rhs].accountKey] ?? 0
+            return (left, lhs) < (right, rhs)
+        }
+        guard sorted != indices else { return }
+        var arranged = snapshots
+        for (target, source) in zip(indices, sorted) { arranged[target] = snapshots[source] }
+        snapshots = arranged
+        persist()
+    }
+
+    /// Clears cached snapshots for one account (e.g. on logout).
+    func clear(account: AccountKey) {
+        snapshots.removeAll { $0.accountKey == account }
+        persist()
+    }
+
+    /// Clears cached snapshots for a provider.
     func clear(provider: Provider) {
         snapshots.removeAll { $0.provider == provider }
         persist()

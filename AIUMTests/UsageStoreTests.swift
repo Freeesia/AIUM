@@ -92,9 +92,9 @@ final class UsageStoreTests: XCTestCase {
             provider: .githubCopilot, accountId: "1", planKind: .premiumRequests,
             used: 120, limit: 300, unit: "premium requests", source: "GitHub Billing API"
         )
-        store.replace(provider: .githubCopilot, with: [premium])
+        store.replace(account: AccountKey(provider: .githubCopilot), with: [premium])
 
-        store.replace(provider: .githubCopilot, with: [
+        store.replace(account: AccountKey(provider: .githubCopilot), with: [
             .error(
                 provider: .githubCopilot, accountId: "1", planKind: .premiumRequests,
                 unit: "premium requests", source: "GitHub Billing API", message: "Unavailable"

@@ -37,10 +37,9 @@ struct AIUMSmallWidgetView: View {
     private func smallUsageView(snapshot: UsageSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(snapshot.provider.displayName)
+                WidgetTitle(entry: entry)
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 Spacer()
                 if snapshot.source == "demo" {
                     Text(verbatim: "DEMO")
@@ -130,15 +129,15 @@ struct AIUMMediumWidgetView: View {
     var entry: AIUMMediumWidgetEntry
 
     private var isDemoData: Bool {
-        entry.snapshots.contains { $0.source == "demo" }
+        (entry.leading.snapshots + entry.trailing.snapshots).contains { $0.source == "demo" }
     }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 0) {
-                providerPane(provider: entry.leadingProvider)
+                providerPane(entry.leading)
                 Divider()
-                providerPane(provider: entry.trailingProvider)
+                providerPane(entry.trailing)
             }
             .padding(12)
 
@@ -155,12 +154,14 @@ struct AIUMMediumWidgetView: View {
     }
 
     @ViewBuilder
-    private func providerPane(provider: Provider) -> some View {
-        let snapshot = UsageSnapshot.displaySnapshot(from: entry.snapshots, for: provider)
+    private func providerPane(_ entry: AIUMWidgetEntry) -> some View {
+        let provider = entry.provider
+        let snapshot = entry.displaySnapshot
 
         VStack(alignment: .leading, spacing: 6) {
             Label {
-                Text(provider.displayName)
+                Text(entry.accountName ?? provider.displayName)
+                    .accessibilityLabel(entry.accessibilityTitle)
             } icon: {
                 ProviderIconView(provider: provider, size: 28)
             }
@@ -263,7 +264,7 @@ struct AIUMAccessoryCircularView: View {
                     }
                 }
                 .gaugeStyle(.accessoryCircular)
-                .accessibilityLabel(snapshot.provider.displayName)
+                .accessibilityLabel(entry.accessibilityTitle)
                 .accessibilityValue(usageAccessibilityValue(snapshot: snapshot))
             }
         } else {
@@ -286,7 +287,7 @@ struct AIUMAccessoryCircularView: View {
             }
         }
         .gaugeStyle(.accessoryCircular)
-        .accessibilityLabel(entry.provider.displayName)
+        .accessibilityLabel(entry.accessibilityTitle)
         .accessibilityValue(accessibilityValue)
     }
 }
@@ -298,7 +299,7 @@ struct AIUMAccessoryRectangularView: View {
         if let snapshot = entry.displaySnapshot {
             if snapshot.isUnavailable {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.provider.displayName)
+                    WidgetTitle(entry: entry)
                         .font(.caption2.bold())
                     Label("Usage unavailable", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption2)
@@ -306,7 +307,7 @@ struct AIUMAccessoryRectangularView: View {
             } else if snapshot.provider.usesUsageRings {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(snapshot.provider.displayName)
+                        WidgetTitle(entry: entry)
                             .font(.caption2.bold())
                         if snapshot.source == "demo" {
                             Text(verbatim: "DEMO")
@@ -325,9 +326,8 @@ struct AIUMAccessoryRectangularView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.provider.displayName)
+                    WidgetTitle(entry: entry)
                         .font(.caption2.bold())
-                        .lineLimit(1)
                     HStack(spacing: 4) {
                         Text(
                             String.localizedStringWithFormat(
@@ -366,6 +366,34 @@ struct AIUMAccessoryRectangularView: View {
 }
 
 // MARK: - Shared helper
+
+/// Names the provider, or the account when the provider has several. The icon
+/// then stands for the provider.
+private struct WidgetTitle: View {
+    let entry: AIUMWidgetEntry
+
+    var body: some View {
+        Group {
+            if let accountName = entry.accountName {
+                HStack(spacing: 3) {
+                    ProviderIconView(provider: entry.provider, size: 11)
+                    Text(accountName)
+                }
+            } else {
+                Text(entry.provider.displayName)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.accessibilityTitle)
+    }
+}
+
+private extension AIUMWidgetEntry {
+    var accessibilityTitle: String {
+        [provider.displayName, accountName].compactMap { $0 }.joined(separator: ", ")
+    }
+}
 
 /// A set of usage rings shows multiple snapshots, so report the age of the
 /// oldest visible limit rather than making older data appear freshly fetched.
@@ -641,15 +669,13 @@ private enum WidgetPreviewData {
 } timeline: {
     AIUMMediumWidgetEntry(
         date: WidgetPreviewData.date,
-        snapshots: WidgetPreviewData.snapshots,
-        leadingProvider: .githubCopilot,
-        trailingProvider: .codex
+        leading: WidgetPreviewData.entry(provider: .githubCopilot),
+        trailing: WidgetPreviewData.entry(provider: .codex)
     )
     AIUMMediumWidgetEntry(
         date: WidgetPreviewData.date,
-        snapshots: WidgetPreviewData.snapshots,
-        leadingProvider: .codex,
-        trailingProvider: .claudeCode
+        leading: WidgetPreviewData.entry(provider: .codex),
+        trailing: WidgetPreviewData.entry(provider: .claudeCode)
     )
 }
 

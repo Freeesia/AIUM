@@ -33,8 +33,13 @@ struct AIUMWidgetConfigurationIntent: WidgetConfigurationIntent {
     @Parameter(title: "Provider", default: .githubCopilot)
     var provider: AIUMWidgetProviderOption
 
+    @Parameter(title: "Account", optionsProvider: AIUMWidgetAccountOptions())
+    var account: AIUMWidgetAccount?
+
     static var parameterSummary: some ParameterSummary {
-        Summary("Provider: \(\.$provider)")
+        Summary("Provider: \(\.$provider)") {
+            \.$account
+        }
     }
 }
 
@@ -45,11 +50,20 @@ struct AIUMMediumWidgetConfigurationIntent: WidgetConfigurationIntent {
     @Parameter(title: "Left Provider", default: .githubCopilot)
     var leadingProvider: AIUMWidgetProviderOption
 
+    @Parameter(title: "Left Account", optionsProvider: AIUMWidgetLeadingAccountOptions())
+    var leadingAccount: AIUMWidgetAccount?
+
     @Parameter(title: "Right Provider", default: .codex)
     var trailingProvider: AIUMWidgetProviderOption
 
+    @Parameter(title: "Right Account", optionsProvider: AIUMWidgetTrailingAccountOptions())
+    var trailingAccount: AIUMWidgetAccount?
+
     static var parameterSummary: some ParameterSummary {
-        Summary("Left: \(\.$leadingProvider), Right: \(\.$trailingProvider)")
+        Summary("Left: \(\.$leadingProvider), Right: \(\.$trailingProvider)") {
+            \.$leadingAccount
+            \.$trailingAccount
+        }
     }
 }
 
@@ -57,19 +71,39 @@ struct AIUMMediumWidgetConfigurationIntent: WidgetConfigurationIntent {
 
 struct AIUMWidgetEntry: TimelineEntry {
     let date: Date
+    /// Cached usage of the one account shown by this entry.
     let snapshots: [UsageSnapshot]
     let provider: Provider
+    /// Set when the provider has several accounts and the shown one has to be named.
+    var accountName: String?
 
     var displaySnapshot: UsageSnapshot? {
         UsageSnapshot.displaySnapshot(from: snapshots, for: provider)
     }
 }
 
+extension AIUMWidgetEntry {
+    /// Shows the selected account, or the provider's first account when none
+    /// is selected or the selection belongs to another provider.
+    init(date: Date, allSnapshots: [UsageSnapshot], provider: Provider, selection: AIUMWidgetAccount?) {
+        let accounts = allSnapshots.accounts(for: provider)
+        let selected = selection.flatMap { AccountKey(id: $0.id) }.flatMap { $0.provider == provider ? $0 : nil }
+        let account = selected ?? accounts.first
+        self.init(
+            date: date,
+            snapshots: allSnapshots.filter { $0.accountKey == account },
+            provider: provider,
+            accountName: accounts.count > 1
+                ? account.flatMap { allSnapshots.accountNames(for: provider)[$0] }
+                : nil
+        )
+    }
+}
+
 struct AIUMMediumWidgetEntry: TimelineEntry {
     let date: Date
-    let snapshots: [UsageSnapshot]
-    let leadingProvider: Provider
-    let trailingProvider: Provider
+    let leading: AIUMWidgetEntry
+    let trailing: AIUMWidgetEntry
 }
 
 // MARK: - Timeline Providers
@@ -86,29 +120,27 @@ struct AIUMUsageWidgetProvider: AppIntentTimelineProvider {
         for configuration: AIUMWidgetConfigurationIntent,
         in context: Context
     ) async -> AIUMWidgetEntry {
-        let snapshots = UsageStore.loadSnapshotsFromSharedContainer()
-        return AIUMWidgetEntry(
-            date: Date(),
-            snapshots: snapshots,
-            provider: configuration.provider.provider
-        )
+        makeEntry(for: configuration)
     }
 
     func timeline(
         for configuration: AIUMWidgetConfigurationIntent,
         in context: Context
     ) async -> Timeline<AIUMWidgetEntry> {
-        let now = Date()
-        let snapshots = UsageStore.loadSnapshotsFromSharedContainer()
-        let entry = AIUMWidgetEntry(
-            date: now,
-            snapshots: snapshots,
-            provider: configuration.provider.provider
-        )
+        let entry = makeEntry(for: configuration)
 
         // Re-read cached snapshots every 5 minutes. WidgetKit may coalesce updates.
-        let nextUpdate = now.addingTimeInterval(Self.refreshInterval)
+        let nextUpdate = entry.date.addingTimeInterval(Self.refreshInterval)
         return Timeline(entries: [entry], policy: .after(nextUpdate))
+    }
+
+    private func makeEntry(for configuration: AIUMWidgetConfigurationIntent) -> AIUMWidgetEntry {
+        AIUMWidgetEntry(
+            date: Date(),
+            allSnapshots: UsageStore.loadSnapshotsFromSharedContainer(),
+            provider: configuration.provider.provider,
+            selection: configuration.account
+        )
     }
 
     static let placeholderEntry = AIUMWidgetEntry(
@@ -178,11 +210,11 @@ struct AIUMMediumWidgetProvider: AppIntentTimelineProvider {
     private static let refreshInterval: TimeInterval = 5 * 60
 
     func placeholder(in context: Context) -> AIUMMediumWidgetEntry {
-        AIUMMediumWidgetEntry(
-            date: Date(),
-            snapshots: AIUMUsageWidgetProvider.placeholderEntry.snapshots,
-            leadingProvider: .githubCopilot,
-            trailingProvider: .codex
+        let placeholder = AIUMUsageWidgetProvider.placeholderEntry
+        return AIUMMediumWidgetEntry(
+            date: placeholder.date,
+            leading: placeholder,
+            trailing: AIUMWidgetEntry(date: placeholder.date, snapshots: placeholder.snapshots, provider: .codex)
         )
     }
 
@@ -204,11 +236,22 @@ struct AIUMMediumWidgetProvider: AppIntentTimelineProvider {
     }
 
     private func makeEntry(for configuration: AIUMMediumWidgetConfigurationIntent) -> AIUMMediumWidgetEntry {
-        AIUMMediumWidgetEntry(
-            date: Date(),
-            snapshots: UsageStore.loadSnapshotsFromSharedContainer(),
-            leadingProvider: configuration.leadingProvider.provider,
-            trailingProvider: configuration.trailingProvider.provider
+        let now = Date()
+        let snapshots = UsageStore.loadSnapshotsFromSharedContainer()
+        return AIUMMediumWidgetEntry(
+            date: now,
+            leading: AIUMWidgetEntry(
+                date: now,
+                allSnapshots: snapshots,
+                provider: configuration.leadingProvider.provider,
+                selection: configuration.leadingAccount
+            ),
+            trailing: AIUMWidgetEntry(
+                date: now,
+                allSnapshots: snapshots,
+                provider: configuration.trailingProvider.provider,
+                selection: configuration.trailingAccount
+            )
         )
     }
 }
