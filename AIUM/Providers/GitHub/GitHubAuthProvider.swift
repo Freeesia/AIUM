@@ -13,7 +13,6 @@ struct GitHubOAuthConfig {
     static let deviceCodeURL = URL(string: "https://github.com/login/device/code")!
     static let tokenURL = URL(string: "https://github.com/login/oauth/access_token")!
 
-    static let keychainService = "com.studiofreesia.aium"
     static let keychainAccount = "github_app_user_token"
 
     static func resolvedClientId(from rawValue: String?) -> String? {
@@ -39,28 +38,21 @@ protocol GitHubTokenStoring: Sendable {
     func delete()
 }
 
-struct KeychainGitHubTokenStore: GitHubTokenStoring {
+/// Stores the credentials of one account.
+struct StoredGitHubTokenStore: GitHubTokenStoring {
+    var account = AccountKey(provider: .githubCopilot)
+    var storage: CredentialStorage = .keychain
+
     func load() throws -> GitHubTokenBundle? {
-        try KeychainHelper.loadCodable(
-            GitHubTokenBundle.self,
-            service: GitHubOAuthConfig.keychainService,
-            account: GitHubOAuthConfig.keychainAccount
-        )
+        try storage.load(GitHubTokenBundle.self, name: account.credentialItemName)
     }
 
     func save(_ bundle: GitHubTokenBundle) throws {
-        try KeychainHelper.saveCodable(
-            bundle,
-            service: GitHubOAuthConfig.keychainService,
-            account: GitHubOAuthConfig.keychainAccount
-        )
+        try storage.save(bundle, name: account.credentialItemName)
     }
 
     func delete() {
-        try? KeychainHelper.delete(
-            service: GitHubOAuthConfig.keychainService,
-            account: GitHubOAuthConfig.keychainAccount
-        )
+        try? storage.deleteItem(account.credentialItemName)
     }
 }
 
@@ -82,11 +74,18 @@ struct GitHubDeviceCodeResponse: Decodable {
     }
 }
 
+struct GitHubAccount: Codable, Equatable, Sendable {
+    let id: Int
+    let name: String
+}
+
 struct GitHubTokenBundle: Codable, Sendable {
     let accessToken: String
     let accessTokenExpiresAt: Date?
     let refreshToken: String?
     let refreshTokenExpiresAt: Date?
+    /// Looked up after sign-in. Nil for sessions from older app versions.
+    var account: GitHubAccount?
 
     func hasUsableCredentials(now: Date = Date()) -> Bool {
         if let accessTokenExpiresAt, accessTokenExpiresAt <= now {
@@ -120,8 +119,6 @@ private struct GitHubTokenResponse: Decodable {
 // MARK: - Auth Provider
 
 actor GitHubAuthProvider: GitHubAuthProviding {
-    static let shared = GitHubAuthProvider()
-
     private static let defaultAccessTokenRefreshLeeway: TimeInterval = 60
 
     private struct InFlightRefresh {
@@ -139,7 +136,7 @@ actor GitHubAuthProvider: GitHubAuthProviding {
     init(
         session: URLSession = .shared,
         clientIdProvider: @escaping @Sendable () -> String? = { GitHubOAuthConfig.clientId },
-        tokenStore: any GitHubTokenStoring = KeychainGitHubTokenStore(),
+        tokenStore: any GitHubTokenStoring = StoredGitHubTokenStore(),
         accessTokenRefreshLeeway: TimeInterval = GitHubAuthProvider.defaultAccessTokenRefreshLeeway
     ) {
         self.session = session
@@ -313,7 +310,7 @@ actor GitHubAuthProvider: GitHubAuthProviding {
             "refresh_token": expectedRefreshToken,
         ])
 
-        if let refreshedBundle = tokenBundle(from: tokenResponse) {
+        if var refreshedBundle = tokenBundle(from: tokenResponse) {
             guard let currentBundle = try tokenStore.load() else {
                 throw GitHubAuthError.sessionExpired
             }
@@ -327,6 +324,7 @@ actor GitHubAuthProvider: GitHubAuthProviding {
                 return currentBundle
             }
 
+            refreshedBundle.account = currentBundle.account
             try save(refreshedBundle)
             return refreshedBundle
         }

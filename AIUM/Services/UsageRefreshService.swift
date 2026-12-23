@@ -18,19 +18,18 @@ final class UsageRefreshService {
 
     init(
         usageStore: UsageStore? = nil,
-        resolver: any UsageProviderResolving = AppUsageProviderResolver()
+        resolver: (any UsageProviderResolving)? = nil
     ) {
         self.usageStore = usageStore ?? .shared
-        self.resolver = resolver
+        self.resolver = resolver ?? AppUsageProviderResolver()
     }
 
     func refreshUsage() async -> UsageRefreshResult {
         let previousSnapshots = usageStore.snapshots
-        let errors = [
-            await refreshProvider(.githubCopilot),
-            await refreshProvider(.codex),
-            await refreshProvider(.claudeCode),
-        ].compactMap { $0 }
+        var errors: [String] = []
+        for provider in Provider.allCases {
+            errors += await refreshProvider(provider)
+        }
 
         let currentSnapshots = usageStore.snapshots
         let automaticIntervalMinutes = UsageRefreshSchedule.automaticIntervalMinutes(
@@ -47,19 +46,56 @@ final class UsageRefreshService {
         )
     }
 
-    private func refreshProvider(_ providerKind: Provider) async -> String? {
-        let usageProvider = resolver.provider(for: providerKind)
-        let hasCachedUsage = !usageStore.snapshots(for: providerKind).isEmpty
-        guard await usageProvider.isAuthenticated || hasCachedUsage else { return nil }
-
+    /// Refreshes every account of a provider and returns the error messages.
+    private func refreshProvider(_ provider: Provider) async -> [String] {
+        let cached = usageStore.accounts(for: provider)
+        let signedIn: [AccountKey]
         do {
-            let snapshots = try await usageProvider.fetchUsage()
-            usageStore.replace(provider: providerKind, with: snapshots)
+            signedIn = try await resolver.accounts(for: provider)
+        } catch {
+            let message = error.localizedDescription
+            cached.forEach { usageStore.recordFailure(account: $0, message: message) }
+            return cached.isEmpty ? [] : [message]
+        }
+
+        // Accounts that lost their credentials keep reporting that on their
+        // cached usage until the user signs in again or removes them.
+        let accounts = signedIn + cached.filter { !signedIn.contains($0) }
+        var failures: [(account: AccountKey, message: String)] = []
+        for account in accounts {
+            if let message = await refresh(account) {
+                failures.append((account, message))
+            }
+        }
+        usageStore.arrange(accounts: accounts)
+
+        guard accounts.count > 1 else { return failures.map(\.message) }
+        let names = usageStore.snapshots.accountNames(for: provider)
+        return failures.map { failure in
+            let name = names[failure.account].map { " (\($0))" } ?? ""
+            return "\(provider.displayName)\(name): \(failure.message)"
+        }
+    }
+
+    private func refresh(_ account: AccountKey) async -> String? {
+        do {
+            let snapshots = try await resolver.usageProvider(for: account).fetchUsage()
+            // The user may have signed out while the request was running.
+            guard await isSignedIn(account) else { return nil }
+            usageStore.replace(account: account, with: snapshots)
             return nil
         } catch {
             let message = error.localizedDescription
-            usageStore.recordFailure(provider: providerKind, message: message)
+            let isSignedIn = await isSignedIn(account)
+            if isSignedIn || !usageStore.snapshots(for: account).isEmpty {
+                usageStore.recordFailure(account: account, message: message)
+            }
             return message
         }
+    }
+
+    private func isSignedIn(_ account: AccountKey) async -> Bool {
+        guard let accounts = try? await resolver.accounts(for: account.provider) else { return true }
+        return accounts.contains(account)
     }
 }

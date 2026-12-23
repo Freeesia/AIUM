@@ -14,8 +14,21 @@ struct AIUMShortcutWidgetConfigurationIntent: WidgetConfigurationIntent {
     @Parameter(title: "Provider", default: .githubCopilot)
     var provider: AIUMWidgetProviderOption
 
+    @Parameter(title: "Account", optionsProvider: AIUMShortcutWidgetAccountOptions())
+    var account: AIUMWidgetAccount?
+
     @Parameter(title: "Action")
     var shortcut: SystemShortcut?
+}
+
+@available(iOS 27.0, *)
+struct AIUMShortcutWidgetAccountOptions: DynamicOptionsProvider {
+    @IntentParameterDependency<AIUMShortcutWidgetConfigurationIntent>(\.$provider)
+    private var intent
+
+    func results() async throws -> [AIUMWidgetAccount] {
+        AIUMWidgetAccount.all(for: intent?.provider)
+    }
 }
 
 @available(iOS 27.0, *)
@@ -61,8 +74,9 @@ struct AIUMShortcutWidgetProvider: AppIntentTimelineProvider {
         AIUMShortcutWidgetEntry(
             usage: AIUMWidgetEntry(
                 date: Date(),
-                snapshots: UsageStore.loadSnapshotsFromSharedContainer(),
-                provider: configuration.provider.provider
+                allSnapshots: UsageStore.loadSnapshotsFromSharedContainer(),
+                provider: configuration.provider.provider,
+                selection: configuration.account
             ),
             shortcut: configuration.shortcut
         )

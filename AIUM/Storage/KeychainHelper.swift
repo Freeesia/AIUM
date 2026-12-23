@@ -64,6 +64,34 @@ enum KeychainHelper {
         return value
     }
 
+    /// Lists the accounts stored for a service, oldest first.
+    static func accounts(service: String) throws -> [String] {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecReturnAttributes: true,
+            kSecMatchLimit: kSecMatchLimitAll,
+        ]
+
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else {
+            throw KeychainError.unexpectedStatus(operation: "load", status: status)
+        }
+        guard let items = result as? [[CFString: Any]] else {
+            throw KeychainError.decodingFailed
+        }
+
+        return items
+            .compactMap { item -> (name: String, createdAt: Date)? in
+                guard let name = item[kSecAttrAccount] as? String else { return nil }
+                return (name, item[kSecAttrCreationDate] as? Date ?? .distantPast)
+            }
+            .sorted { ($0.createdAt, $0.name) < ($1.createdAt, $1.name) }
+            .map(\.name)
+    }
+
     static func delete(service: String, account: String) throws {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -74,24 +102,6 @@ enum KeychainHelper {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unexpectedStatus(operation: "delete", status: status)
         }
-    }
-
-    // MARK: - Codable convenience
-
-    static func saveCodable<T: Codable>(_ value: T, service: String, account: String) throws {
-        let data = try JSONEncoder().encode(value)
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw KeychainError.encodingFailed
-        }
-        try save(string, service: service, account: account)
-    }
-
-    static func loadCodable<T: Codable>(_ type: T.Type, service: String, account: String) throws -> T? {
-        guard let string = try load(service: service, account: account) else { return nil }
-        guard let data = string.data(using: .utf8) else {
-            throw KeychainError.decodingFailed
-        }
-        return try JSONDecoder().decode(type, from: data)
     }
 }
 

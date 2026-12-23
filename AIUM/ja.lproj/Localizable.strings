@@ -155,3 +155,12 @@
 "Claude Code token exchange did not return an access token." = "Claude Codeのトークン交換でアクセストークンが返されませんでした。";
 "Claude Code usage response was not a JSON object." = "Claude Codeの利用状況レスポンスがJSONオブジェクトではありません。";
 "Claude Code usage response did not include rate-limit data. Body: %@" = "Claude Codeの利用状況レスポンスにレート制限データが含まれていません。レスポンス：%@";
+
+/* Multiple accounts */
+"Account %lld" = "アカウント%lld";
+"Add Account" = "アカウントを追加";
+"Remove" = "削除";
+"Session expired. Sign in again." = "セッションの有効期限が切れました。もう一度サインインしてください。";
+"Account Already Added" = "追加済みのアカウントです";
+"You signed in to %@ again. To add another account, switch accounts in the browser before authorizing AIUM." = "%@にもう一度サインインしました。別のアカウントを追加するには、ブラウザでアカウントを切り替えてからAIUMを承認してください。";
+"To add another account, switch accounts in the browser before authorizing AIUM." = "別のアカウントを追加するには、ブラウザでアカウントを切り替えてからAIUMを承認してください。";

@@ -2,6 +2,7 @@ import Foundation
 
 struct CodexUsageResetConfirmation: Identifiable, Sendable {
     let id = UUID()
+    let account: AccountKey
     let accountId: String
     let accountDisplayName: String?
     let remainingCount: Int

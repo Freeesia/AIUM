@@ -29,13 +29,16 @@ struct SettingsView: View {
                         if !viewModel.isGitHubClientIdConfigured {
                             clientIdWarning
                         }
-                        githubAuthRow
-                        if viewModel.isGitHubAuthenticated {
-                            limitRow(label: "AI Credit Limit", value: $viewModel.aiCreditMonthlyLimit,
-                                     placeholder: "e.g. 1000")
-                            limitRow(label: "Premium Request Limit", value: $viewModel.premiumRequestMonthlyLimit,
-                                     placeholder: "e.g. 300")
+                        ForEach(viewModel.accounts(for: .githubCopilot)) { account in
+                            accountRow(account)
+                            if account.isActive {
+                                limitRow(label: "AI Credit Limit", value: limit(.aiCredits, for: account.key),
+                                         placeholder: "e.g. 1000")
+                                limitRow(label: "Premium Request Limit", value: limit(.premiumRequests, for: account.key),
+                                         placeholder: "e.g. 300")
+                            }
                         }
+                        githubSignInRow
                     }
                 } header: {
                     Text("GitHub Copilot")
@@ -53,22 +56,17 @@ struct SettingsView: View {
                         if !viewModel.isCodexClientIdConfigured {
                             codexClientIdWarning
                         }
-                        codexAuthRow
-                        if viewModel.isCodexAuthenticated,
-                           let account = viewModel.codexAccountDisplayName {
-                            HStack {
-                                Text("Account")
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(account)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.trailing)
-                            }
+                        ForEach(viewModel.accounts(for: .codex)) { account in
+                            accountRow(account)
                         }
+                        codexSignInRow
                     }
                 } header: {
                     Text("OpenAI Codex")
+                } footer: {
+                    if !viewModel.isDemoMode, viewModel.hasActiveAccount(for: .codex) {
+                        switchAccountHint
+                    }
                 }
 
                 // Claude Code section
@@ -79,19 +77,10 @@ struct SettingsView: View {
                         if !viewModel.isClaudeCodeClientIdConfigured {
                             claudeCodeClientIdWarning
                         }
-                        claudeCodeAuthRow
-                        if viewModel.isClaudeCodeAuthenticated,
-                           let account = viewModel.claudeCodeAccountDisplayName {
-                            HStack {
-                                Text("Account")
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(account)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.trailing)
-                            }
+                        ForEach(viewModel.accounts(for: .claudeCode)) { account in
+                            accountRow(account)
                         }
+                        claudeCodeSignInRow
                     }
                 } header: {
                     Text("Claude Code")
@@ -140,20 +129,23 @@ struct SettingsView: View {
                 SafariBrowserView(url: destination.url)
                     .ignoresSafeArea()
             }
-            .onChange(of: viewModel.isGitHubAuthenticated) { _, isAuthenticated in
-                if isAuthenticated {
+            .onChange(of: viewModel.isAuthenticatingGitHub) { _, isAuthenticating in
+                if !isAuthenticating {
                     browserDestination = nil
                 }
             }
-            .onChange(of: viewModel.isCodexAuthenticated) { _, isAuthenticated in
-                if isAuthenticated {
+            .onChange(of: viewModel.isAuthenticatingCodex) { _, isAuthenticating in
+                if !isAuthenticating {
                     browserDestination = nil
                 }
             }
-            .onChange(of: viewModel.authError) { _, authError in
-                if authError != nil {
-                    browserDestination = nil
-                }
+            .alert("Account Already Added", isPresented: .init(
+                get: { viewModel.alreadyAddedAccountName != nil },
+                set: { if !$0 { viewModel.alreadyAddedAccountName = nil } }
+            ), presenting: viewModel.alreadyAddedAccountName) { _ in
+                Button("OK") { viewModel.alreadyAddedAccountName = nil }
+            } message: { name in
+                Text("You signed in to \(name) again. To add another account, switch accounts in the browser before authorizing AIUM.")
             }
             .alert("Auth Error", isPresented: .init(
                 get: { viewModel.authError != nil },
@@ -174,34 +166,77 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
     }
 
-    // MARK: - GitHub auth row
+    // MARK: - Account rows
+
+    private func accountRow(_ account: SettingsAccount) -> some View {
+        HStack {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.name)
+                    if !account.isActive {
+                        Text("Session expired. Sign in again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: account.isActive ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(account.isActive ? .green : .orange)
+            }
+            Spacer()
+            Button(role: .destructive) {
+                viewModel.signOut(account.key)
+            } label: {
+                account.isActive ? Text("Sign Out") : Text("Remove")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    private func signInButton(
+        _ title: LocalizedStringKey,
+        provider: Provider,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(
+                viewModel.hasActiveAccount(for: provider) ? "Add Account" : title,
+                systemImage: "person.badge.plus"
+            )
+        }
+        .disabled(!isEnabled)
+    }
+
+    private var switchAccountHint: some View {
+        Text("To add another account, switch accounts in the browser before authorizing AIUM.")
+    }
+
+    private func limit(_ kind: GitHubUsageLimits.Kind, for account: AccountKey) -> Binding<String> {
+        Binding(
+            get: { viewModel.limitText(kind, for: account) },
+            set: { viewModel.setLimitText($0, kind: kind, for: account) }
+        )
+    }
+
+    // MARK: - GitHub sign-in row
 
     @ViewBuilder
-    private var githubAuthRow: some View {
-        if viewModel.isGitHubAuthenticated {
-            HStack {
-                Label("GitHub", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Spacer()
-                Button("Sign Out", role: .destructive) {
-                    viewModel.logoutGitHub()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        } else if viewModel.isAuthenticatingGitHub {
+    private var githubSignInRow: some View {
+        if viewModel.isAuthenticatingGitHub {
             if let code = viewModel.githubUserCode {
                 deviceCodePrompt(userCode: code, url: viewModel.githubVerificationURL ?? "")
             } else {
                 ProgressView("Connecting to GitHub…")
             }
         } else {
-            Button {
-                viewModel.startGitHubLogin()
-            } label: {
-                Label("Sign in with GitHub", systemImage: "person.badge.plus")
-            }
-            .disabled(!viewModel.isGitHubClientIdConfigured)
+            signInButton(
+                "Sign in with GitHub",
+                provider: .githubCopilot,
+                isEnabled: viewModel.isGitHubClientIdConfigured,
+                action: viewModel.startGitHubLogin
+            )
         }
     }
 
@@ -219,37 +254,29 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Choose which usage cards appear on the dashboard.")
             Text("GitHub opens with the device code copied. The configured GitHub App requests read-only access to your billing plan. Set monthly limits manually because the usage report does not return your plan allowance.")
+            if viewModel.hasActiveAccount(for: .githubCopilot) {
+                switchAccountHint
+            }
         }
     }
 
-    // MARK: - Codex auth row
+    // MARK: - Codex sign-in row
 
     @ViewBuilder
-    private var codexAuthRow: some View {
-        if viewModel.isCodexAuthenticated {
-            HStack {
-                Label("Codex", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Spacer()
-                Button("Sign Out", role: .destructive) {
-                    viewModel.logoutCodex()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        } else if viewModel.isAuthenticatingCodex {
+    private var codexSignInRow: some View {
+        if viewModel.isAuthenticatingCodex {
             if let code = viewModel.codexUserCode {
                 deviceCodePrompt(userCode: code, url: viewModel.codexVerificationURL ?? "")
             } else {
                 ProgressView("Connecting to Codex…")
             }
         } else {
-            Button {
-                viewModel.startCodexLogin()
-            } label: {
-                Label("Sign in with Codex", systemImage: "person.badge.plus")
-            }
-            .disabled(!viewModel.isCodexClientIdConfigured)
+            signInButton(
+                "Sign in with Codex",
+                provider: .codex,
+                isEnabled: viewModel.isCodexClientIdConfigured,
+                action: viewModel.startCodexLogin
+            )
         }
     }
 
@@ -263,30 +290,19 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Claude Code auth row
+    // MARK: - Claude Code sign-in row
 
     @ViewBuilder
-    private var claudeCodeAuthRow: some View {
-        if viewModel.isClaudeCodeAuthenticated {
-            HStack {
-                Label("Claude Code", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Spacer()
-                Button("Sign Out", role: .destructive) {
-                    viewModel.logoutClaudeCode()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        } else if viewModel.isAuthenticatingClaudeCode {
+    private var claudeCodeSignInRow: some View {
+        if viewModel.isAuthenticatingClaudeCode {
             ProgressView("Connecting to Claude Code…")
         } else {
-            Button {
-                viewModel.startClaudeCodeLogin()
-            } label: {
-                Label("Sign in with Claude Code", systemImage: "person.badge.plus")
-            }
-            .disabled(!viewModel.isClaudeCodeClientIdConfigured)
+            signInButton(
+                "Sign in with Claude Code",
+                provider: .claudeCode,
+                isEnabled: viewModel.isClaudeCodeClientIdConfigured,
+                action: viewModel.startClaudeCodeLogin
+            )
         }
     }
 

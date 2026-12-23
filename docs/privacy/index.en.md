@@ -44,7 +44,7 @@ AIUM does not sell your information or share it with advertising, analytics, or 
 
 AIUM retains credentials, cached usage information, and preferences on your device until you remove them.
 
-- Signing out of GitHub or Codex in AIUM deletes that service's credentials and cached usage information from the app.
+- Signing out of GitHub or Codex in AIUM deletes that account's credentials and cached usage information from the app.
 - You can revoke AIUM's access separately from the relevant GitHub or OpenAI account settings.
 - Deleting AIUM removes its locally stored app data from the device. Remove any remaining widget before deletion if iOS still displays it.
 

@@ -14,6 +14,14 @@ import UIKit
 @MainActor
 final class ClaudeCodeWebAuthorizationSession: NSObject, ClaudeCodeAuthorizationSession {
     private var webSession: ASWebAuthenticationSession?
+    private let usesPrivateBrowsing: Bool
+
+    /// - Parameter usesPrivateBrowsing: Pass true to add another account.
+    ///   Otherwise claude.ai would authorize the account the browser is
+    ///   already signed in to.
+    init(usesPrivateBrowsing: Bool = false) {
+        self.usesPrivateBrowsing = usesPrivateBrowsing
+    }
 
     nonisolated func authorize(
         buildAuthorizationURL: @escaping @Sendable (URL) -> URL
@@ -63,8 +71,8 @@ final class ClaudeCodeWebAuthorizationSession: NSObject, ClaudeCodeAuthorization
                 Task { @MainActor in self?.webSession = nil }
             }
             session.presentationContextProvider = self
-            // Reuse an existing claude.ai browser sign-in when available.
-            session.prefersEphemeralWebBrowserSession = false
+            // Reuse an existing claude.ai browser sign-in for the first account.
+            session.prefersEphemeralWebBrowserSession = usesPrivateBrowsing
             webSession = session
 
             if !session.start() {

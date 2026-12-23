@@ -216,21 +216,13 @@ final class UsageRefreshServiceTests: XCTestCase {
 
     // MARK: - Demo Mode Tests
 
-    func testDemoModeUsesOnlyDemoProviders() async {
+    func testDemoModeUsesOnlyDemoProviders() async throws {
         let storeURL = temporaryStoreURL()
         defer { try? FileManager.default.removeItem(at: storeURL) }
 
         let store = UsageStore(testingStoreURL: storeURL)
-        let realGithub = StubUsageProvider(
-            provider: .githubCopilot,
-            isAuthenticated: true,
-            snapshots: [snapshot(provider: .githubCopilot)]
-        )
-        let realCodex = StubUsageProvider(
-            provider: .codex,
-            isAuthenticated: true,
-            snapshots: [snapshot(provider: .codex)]
-        )
+        let api = CountingGitHubAPI()
+        let registry = try signedInRegistry(api: api, store: store)
 
         let suiteName = "test-demo-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -239,17 +231,14 @@ final class UsageRefreshServiceTests: XCTestCase {
         let demoStore = DemoModeStore(defaults: defaults)
         let resolver = AppUsageProviderResolver(
             demoModeStore: demoStore,
-            githubProvider: realGithub,
-            codexProvider: realCodex
+            registry: registry
         )
 
         let service = UsageRefreshService(usageStore: store, resolver: resolver)
         let _ = await service.refreshUsage()
 
-        let githubFetchCount = await realGithub.fetchCount
-        let codexFetchCount = await realCodex.fetchCount
-        XCTAssertEqual(githubFetchCount, 0, "Real GitHub provider should not be called in demo mode")
-        XCTAssertEqual(codexFetchCount, 0, "Real Codex provider should not be called in demo mode")
+        let userRequests = await api.userRequests
+        XCTAssertEqual(userRequests, 0, "Real provider should not be called in demo mode")
     }
 
     func testDemoModeStorePopulatedWithDemoSnapshots() async {
@@ -264,8 +253,7 @@ final class UsageRefreshServiceTests: XCTestCase {
         let demoStore = DemoModeStore(defaults: defaults)
         let resolver = AppUsageProviderResolver(
             demoModeStore: demoStore,
-            githubProvider: StubUsageProvider(provider: .githubCopilot, isAuthenticated: false),
-            codexProvider: StubUsageProvider(provider: .codex, isAuthenticated: false)
+            registry: AccountRegistry(storage: .inMemory(), usageStore: store)
         )
 
         let service = UsageRefreshService(usageStore: store, resolver: resolver)
@@ -277,21 +265,13 @@ final class UsageRefreshServiceTests: XCTestCase {
         XCTAssertTrue(codexSnapshots.allSatisfy { $0.source == "demo" })
     }
 
-    func testDemoModeOffUsesRealProviders() async {
+    func testDemoModeOffUsesRealProviders() async throws {
         let storeURL = temporaryStoreURL()
         defer { try? FileManager.default.removeItem(at: storeURL) }
 
         let store = UsageStore(testingStoreURL: storeURL)
-        let realGithub = StubUsageProvider(
-            provider: .githubCopilot,
-            isAuthenticated: true,
-            snapshots: [snapshot(provider: .githubCopilot)]
-        )
-        let realCodex = StubUsageProvider(
-            provider: .codex,
-            isAuthenticated: true,
-            snapshots: [snapshot(provider: .codex)]
-        )
+        let api = CountingGitHubAPI()
+        let registry = try signedInRegistry(api: api, store: store)
 
         let suiteName = "test-demo-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -300,20 +280,72 @@ final class UsageRefreshServiceTests: XCTestCase {
         let demoStore = DemoModeStore(defaults: defaults)
         let resolver = AppUsageProviderResolver(
             demoModeStore: demoStore,
-            githubProvider: realGithub,
-            codexProvider: realCodex
+            registry: registry
         )
 
         let service = UsageRefreshService(usageStore: store, resolver: resolver)
         let _ = await service.refreshUsage()
 
-        let githubFetchCount = await realGithub.fetchCount
-        let codexFetchCount = await realCodex.fetchCount
-        XCTAssertEqual(githubFetchCount, 1, "Real GitHub provider should be called when demo mode is off")
-        XCTAssertEqual(codexFetchCount, 1, "Real Codex provider should be called when demo mode is off")
+        let userRequests = await api.userRequests
+        XCTAssertEqual(userRequests, 1, "Real provider should be called when demo mode is off")
+    }
+
+    // MARK: - Several Accounts
+
+    func testAccountsOfOneProviderAreRefreshedAndFailIndependently() async {
+        let storeURL = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let store = UsageStore(testingStoreURL: storeURL)
+        let first = AccountKey(provider: .claudeCode)
+        let second = AccountKey(provider: .claudeCode, slot: "second")
+        // Both accounts report the same account ID and must still stay apart.
+        store.replace(account: second, with: [snapshot(provider: .claudeCode)])
+        let resolver = MultiAccountResolver(accounts: [
+            (first, StubUsageProvider(
+                provider: .claudeCode, isAuthenticated: true, snapshots: [snapshot(provider: .claudeCode)]
+            )),
+            (second, StubUsageProvider(
+                provider: .claudeCode, isAuthenticated: true, error: StubRefreshError.credentialsUnavailable
+            )),
+        ])
+
+        let result = await UsageRefreshService(usageStore: store, resolver: resolver).refreshUsage()
+
+        XCTAssertNil(store.snapshots(for: first).first?.errorMessage)
+        XCTAssertEqual(store.snapshots(for: second).first?.errorMessage, "credentials unavailable")
+        XCTAssertEqual(store.snapshots(for: second).first?.used, 1)
+        XCTAssertEqual(store.accounts(for: .claudeCode), [first, second])
+        XCTAssertEqual(Set(store.snapshots.map(\.id)).count, 2)
+        XCTAssertTrue(result.errorMessage?.hasPrefix("Claude Code (") == true)
+        XCTAssertTrue(result.errorMessage?.hasSuffix("): credentials unavailable") == true)
+    }
+
+    func testUsageFetchedForAnAccountSignedOutMeanwhileIsDiscarded() async {
+        let storeURL = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let store = UsageStore(testingStoreURL: storeURL)
+        let account = AccountKey(provider: .codex, slot: "second")
+        let resolver = MultiAccountResolver(accounts: [
+            (account, StubUsageProvider(
+                provider: .codex, isAuthenticated: true, snapshots: [snapshot(provider: .codex)]
+            )),
+        ])
+        resolver.signsOutOnFetch = true
+
+        _ = await UsageRefreshService(usageStore: store, resolver: resolver).refreshUsage()
+
+        XCTAssertTrue(store.snapshots.isEmpty)
     }
 
     // MARK: - Helpers
+
+    private func signedInRegistry(api: CountingGitHubAPI, store: UsageStore) throws -> AccountRegistry {
+        let storage = CredentialStorage.inMemory()
+        try StoredGitHubTokenStore(storage: storage).save(GitHubTokenBundle(
+            accessToken: "token", accessTokenExpiresAt: nil, refreshToken: nil, refreshTokenExpiresAt: nil
+        ))
+        return AccountRegistry(storage: storage, usageStore: store, githubAPI: api)
+    }
 
     private func temporaryStoreURL() -> URL {
         FileManager.default.temporaryDirectory
@@ -396,12 +428,53 @@ private final class StubUsageProviderResolver: UsageProviderResolving {
         self.claudeCodeProvider = claudeCodeProvider
     }
 
-    func provider(for provider: Provider) -> any UsageProvider {
-        switch provider {
+    func accounts(for provider: Provider) async throws -> [AccountKey] {
+        let account = AccountKey(provider: provider)
+        return await usageProvider(for: account).isAuthenticated ? [account] : []
+    }
+
+    func usageProvider(for account: AccountKey) -> any UsageProvider {
+        switch account.provider {
         case .githubCopilot: return githubProvider
         case .codex: return codexProvider
         case .claudeCode: return claudeCodeProvider
         }
+    }
+}
+
+private final class MultiAccountResolver: UsageProviderResolving {
+    private var entries: [(account: AccountKey, provider: StubUsageProvider)]
+    var signsOutOnFetch = false
+
+    init(accounts: [(AccountKey, StubUsageProvider)]) {
+        entries = accounts.map { (account: $0.0, provider: $0.1) }
+    }
+
+    func accounts(for provider: Provider) async throws -> [AccountKey] {
+        entries.map(\.account).filter { $0.provider == provider }
+    }
+
+    func usageProvider(for account: AccountKey) -> any UsageProvider {
+        let provider = entries.first { $0.account == account }!.provider
+        if signsOutOnFetch { entries.removeAll { $0.account == account } }
+        return provider
+    }
+}
+
+private actor CountingGitHubAPI: GitHubAPIProviding {
+    private(set) var userRequests = 0
+
+    func fetchUser(token: String) async throws -> GitHubUser {
+        userRequests += 1
+        return GitHubUser(login: "octocat", id: 1, name: nil, avatarUrl: nil)
+    }
+
+    func fetchAICreditUsage(username: String, token: String) async throws -> GitHubAICreditUsageResponse {
+        GitHubAICreditUsageResponse(timePeriod: nil, usageItems: [])
+    }
+
+    func fetchPremiumRequestUsage(username: String, token: String) async throws -> GitHubPremiumRequestUsageResponse {
+        GitHubPremiumRequestUsageResponse(timePeriod: nil, usageItems: [])
     }
 }
 

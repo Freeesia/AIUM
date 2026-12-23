@@ -56,3 +56,9 @@
 "premium requests" = "プレミアムリクエスト";
 "requests" = "リクエスト";
 "percent" = "パーセント";
+
+/* Multiple accounts */
+"Account" = "アカウント";
+"Left Account" = "左のアカウント";
+"Right Account" = "右のアカウント";
+"Account %lld" = "アカウント%lld";

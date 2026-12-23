@@ -155,3 +155,12 @@
 "Claude Code token exchange did not return an access token." = "Claude Code token exchange did not return an access token.";
 "Claude Code usage response was not a JSON object." = "Claude Code usage response was not a JSON object.";
 "Claude Code usage response did not include rate-limit data. Body: %@" = "Claude Code usage response did not include rate-limit data. Body: %@";
+
+/* Multiple accounts */
+"Account %lld" = "Account %lld";
+"Add Account" = "Add Account";
+"Remove" = "Remove";
+"Session expired. Sign in again." = "Session expired. Sign in again.";
+"Account Already Added" = "Account Already Added";
+"You signed in to %@ again. To add another account, switch accounts in the browser before authorizing AIUM." = "You signed in to %@ again. To add another account, switch accounts in the browser before authorizing AIUM.";
+"To add another account, switch accounts in the browser before authorizing AIUM." = "To add another account, switch accounts in the browser before authorizing AIUM.";

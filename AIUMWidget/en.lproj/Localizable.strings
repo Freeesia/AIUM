@@ -56,3 +56,9 @@
 "premium requests" = "premium requests";
 "requests" = "requests";
 "percent" = "percent";
+
+/* Multiple accounts */
+"Account" = "Account";
+"Left Account" = "Left Account";
+"Right Account" = "Right Account";
+"Account %lld" = "Account %lld";

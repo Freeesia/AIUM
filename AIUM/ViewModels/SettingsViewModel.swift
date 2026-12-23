@@ -1,22 +1,29 @@
 import Foundation
 
+struct SettingsAccount: Identifiable, Equatable {
+    let key: AccountKey
+    let name: String
+    /// False when the session expired and the user has to sign in again.
+    let isActive: Bool
+
+    var id: AccountKey { key }
+}
+
 @MainActor
 final class SettingsViewModel: ObservableObject {
     // MARK: - Published state
 
     @Published var isDemoMode = false
-    @Published var isGitHubAuthenticated = false
-    @Published var isCodexAuthenticated = false
-    @Published var isClaudeCodeAuthenticated = false
+    @Published private(set) var accounts: [Provider: [SettingsAccount]] = [:]
     @Published var isAuthenticatingGitHub = false
     @Published var isAuthenticatingCodex = false
     @Published var isAuthenticatingClaudeCode = false
     @Published var isGitHubClientIdConfigured = GitHubOAuthConfig.clientId != nil
     @Published var isCodexClientIdConfigured = CodexOAuthConfig.clientId != nil
     @Published var isClaudeCodeClientIdConfigured = ClaudeCodeOAuthConfig.clientId != nil
-    @Published var codexAccountDisplayName: String?
-    @Published var claudeCodeAccountDisplayName: String?
     @Published var authError: String?
+    /// Name of the account that a sign-in returned although it was already added.
+    @Published var alreadyAddedAccountName: String?
 
     // GitHub device flow state
     @Published var githubUserCode: String?
@@ -28,51 +35,27 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - Settings (UserDefaults)
 
-    @Published var aiCreditMonthlyLimit: String {
-        didSet { UserDefaults.standard.set(Double(aiCreditMonthlyLimit) ?? 0,
-                                            forKey: "github_ai_credit_monthly_limit") }
-    }
-
-    @Published var premiumRequestMonthlyLimit: String {
-        didSet { UserDefaults.standard.set(Double(premiumRequestMonthlyLimit) ?? 0,
-                                            forKey: "github_premium_request_monthly_limit") }
-    }
-
     @Published var refreshSetting: UsageRefreshSetting {
         didSet { UserDefaults.standard.set(refreshSetting.rawValue, forKey: UsageRefreshSetting.storageKey) }
     }
 
     // MARK: - Dependencies
 
-    private let githubAuth: GitHubAuthProvider
-    private let codexAuth: CodexAuthProvider
-    private let claudeCodeAuth: ClaudeCodeAuthProvider
-    private let usageStore: UsageStore
+    private let registry: AccountRegistry
     private let demoModeStore: DemoModeStore
 
     // MARK: - Init
 
     init(
-        githubAuth: GitHubAuthProvider = .shared,
-        codexAuth: CodexAuthProvider = CodexAuthProvider(),
-        claudeCodeAuth: ClaudeCodeAuthProvider = ClaudeCodeAuthProvider(),
-        usageStore: UsageStore? = nil,
+        registry: AccountRegistry? = nil,
         demoModeStore: DemoModeStore = DemoModeStore()
     ) {
-        self.githubAuth = githubAuth
-        self.codexAuth = codexAuth
-        self.claudeCodeAuth = claudeCodeAuth
-        self.usageStore = usageStore ?? .shared
+        self.registry = registry ?? .shared
         self.demoModeStore = demoModeStore
 
-        let defaults = UserDefaults.standard
-        let aiLimit = defaults.double(forKey: "github_ai_credit_monthly_limit")
-        let prLimit = defaults.double(forKey: "github_premium_request_monthly_limit")
-        let interval = defaults.object(forKey: UsageRefreshSetting.storageKey) as? Int
-
-        self.aiCreditMonthlyLimit = aiLimit > 0 ? String(Int(aiLimit)) : ""
-        self.premiumRequestMonthlyLimit = prLimit > 0 ? String(Int(prLimit)) : ""
+        let interval = UserDefaults.standard.object(forKey: UsageRefreshSetting.storageKey) as? Int
         self.refreshSetting = UsageRefreshSetting(storedValue: interval)
+        reloadAccounts()
     }
 
     // MARK: - Demo Mode
@@ -81,31 +64,69 @@ final class SettingsViewModel: ObservableObject {
         isDemoMode = demoModeStore.isEnabled
     }
 
-    // MARK: - Auth status
+    // MARK: - Accounts
 
     func checkAuthStatus() {
         checkDemoMode()
+        isGitHubClientIdConfigured = GitHubOAuthConfig.clientId != nil
+        isCodexClientIdConfigured = CodexOAuthConfig.clientId != nil
+        isClaudeCodeClientIdConfigured = ClaudeCodeOAuthConfig.clientId != nil
+        reloadAccounts()
+        guard !isDemoMode else { return }
         Task {
-            isGitHubClientIdConfigured = GitHubOAuthConfig.clientId != nil
-            isCodexClientIdConfigured = CodexOAuthConfig.clientId != nil
-            isClaudeCodeClientIdConfigured = ClaudeCodeOAuthConfig.clientId != nil
-            isGitHubAuthenticated = await githubAuth.isAuthenticated
-            isClaudeCodeAuthenticated = await claudeCodeAuth.isAuthenticated
-            claudeCodeAccountDisplayName = await claudeCodeAuth.tokenBundle?.accountDisplayName
-            isCodexAuthenticated = await codexAuth.isAuthenticated
-            codexAccountDisplayName = await codexAuth.tokenBundle?.accountDisplayName
-            if isCodexAuthenticated, let accessToken = try? await codexAuth.validAccessToken() {
-                _ = await codexAuth.refreshAccountProfile(accessToken: accessToken)
-                codexAccountDisplayName = await codexAuth.tokenBundle?.accountDisplayName
-            }
-            if isClaudeCodeAuthenticated, let accessToken = try? await claudeCodeAuth.validAccessToken() {
-                _ = await claudeCodeAuth.refreshAccountProfile(accessToken: accessToken)
-                claudeCodeAccountDisplayName = await claudeCodeAuth.tokenBundle?.accountDisplayName
+            await registry.refreshProfiles()
+            reloadAccounts()
+        }
+    }
+
+    func accounts(for provider: Provider) -> [SettingsAccount] {
+        accounts[provider] ?? []
+    }
+
+    func hasActiveAccount(for provider: Provider) -> Bool {
+        accounts(for: provider).contains(where: \.isActive)
+    }
+
+    func signOut(_ account: AccountKey) {
+        Task {
+            await registry.remove(account)
+            reloadAccounts()
+        }
+    }
+
+    private func reloadAccounts() {
+        for provider in Provider.allCases {
+            let names = registry.accountNames(for: provider)
+            accounts[provider] = registry.knownAccounts(for: provider).map {
+                SettingsAccount(key: $0, name: names[$0] ?? "", isActive: registry.hasUsableCredentials($0))
             }
         }
     }
 
+    private func finishSignIn(_ result: AccountRegistry.SignInResult) {
+        reloadAccounts()
+        if result.wasAlreadyAdded {
+            alreadyAddedAccountName = accounts(for: result.account.provider)
+                .first { $0.key == result.account }?.name
+        }
+    }
+
+    // MARK: - GitHub limits
+
+    func limitText(_ kind: GitHubUsageLimits.Kind, for account: AccountKey) -> String {
+        let value = GitHubUsageLimits(slot: account.slot).value(kind)
+        return value > 0 ? String(Int(value)) : ""
+    }
+
+    func setLimitText(_ text: String, kind: GitHubUsageLimits.Kind, for account: AccountKey) {
+        objectWillChange.send()
+        GitHubUsageLimits(slot: account.slot).set(Double(text) ?? 0, for: kind)
+    }
+
     // MARK: - GitHub
+
+    // Each sign-in keeps its credentials in memory until it has finished. Only
+    // then is it known whether they belong to a new or an existing account.
 
     func startGitHubLogin() {
         guard !isAuthenticatingGitHub else { return }
@@ -122,29 +143,24 @@ final class SettingsViewModel: ObservableObject {
 
         Task {
             do {
-                let response = try await githubAuth.startDeviceFlow()
+                let store = StoredGitHubTokenStore(storage: .inMemory())
+                let auth = GitHubAuthProvider(tokenStore: store)
+                let response = try await auth.startDeviceFlow()
                 githubUserCode = response.userCode
                 githubVerificationURL = response.verificationUri
 
-                _ = try await githubAuth.pollForToken(
+                _ = try await auth.pollForToken(
                     deviceCode: response.deviceCode,
                     interval: response.interval
                 )
-                isGitHubAuthenticated = true
-                githubUserCode = nil
-                githubVerificationURL = nil
+                guard let bundle = try store.load() else { throw GitHubAuthError.sessionExpired }
+                finishSignIn(try await registry.addGitHubAccount(bundle))
             } catch {
                 authError = error.localizedDescription
             }
+            githubUserCode = nil
+            githubVerificationURL = nil
             isAuthenticatingGitHub = false
-        }
-    }
-
-    func logoutGitHub() {
-        Task {
-            await githubAuth.logout()
-            isGitHubAuthenticated = false
-            usageStore.clear(provider: .githubCopilot)
         }
     }
 
@@ -165,32 +181,23 @@ final class SettingsViewModel: ObservableObject {
 
         Task {
             do {
-                let response = try await codexAuth.startDeviceFlow()
+                let auth = CodexAuthProvider(persistence: .stored(AccountKey(provider: .codex), in: .inMemory()))
+                let response = try await auth.startDeviceFlow()
                 codexUserCode = response.userCode
                 codexVerificationURL = response.verificationUri
 
-                _ = try await codexAuth.pollForToken(
+                let bundle = try await auth.pollForToken(
                     deviceCode: response.deviceCode,
                     userCode: response.userCode,
                     interval: response.interval
                 )
-                isCodexAuthenticated = true
-                codexAccountDisplayName = await codexAuth.tokenBundle?.accountDisplayName
-                codexUserCode = nil
-                codexVerificationURL = nil
+                finishSignIn(try registry.addCodexAccount(bundle))
             } catch {
                 authError = error.localizedDescription
             }
+            codexUserCode = nil
+            codexVerificationURL = nil
             isAuthenticatingCodex = false
-        }
-    }
-
-    func logoutCodex() {
-        Task {
-            await codexAuth.logout()
-            isCodexAuthenticated = false
-            codexAccountDisplayName = nil
-            usageStore.clear(provider: .codex)
         }
     }
 
@@ -209,24 +216,19 @@ final class SettingsViewModel: ObservableObject {
 
         Task {
             do {
-                let bundle = try await claudeCodeAuth.signIn(using: ClaudeCodeWebAuthorizationSession())
-                isClaudeCodeAuthenticated = true
-                claudeCodeAccountDisplayName = bundle.accountDisplayName
+                let auth = ClaudeCodeAuthProvider(
+                    persistence: .stored(AccountKey(provider: .claudeCode), in: .inMemory())
+                )
+                let bundle = try await auth.signIn(using: ClaudeCodeWebAuthorizationSession(
+                    usesPrivateBrowsing: hasActiveAccount(for: .claudeCode)
+                ))
+                finishSignIn(try registry.addClaudeCodeAccount(bundle))
             } catch ClaudeCodeAuthError.cancelled {
                 // Closing the sign-in sheet is not an error.
             } catch {
                 authError = error.localizedDescription
             }
             isAuthenticatingClaudeCode = false
-        }
-    }
-
-    func logoutClaudeCode() {
-        Task {
-            await claudeCodeAuth.logout()
-            isClaudeCodeAuthenticated = false
-            claudeCodeAccountDisplayName = nil
-            usageStore.clear(provider: .claudeCode)
         }
     }
 }

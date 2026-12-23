@@ -64,7 +64,7 @@ final class CodexUsageResetTests: XCTestCase {
         XCTAssertFalse(fixture.model.isLoadingCodexResetCreditDetails)
         XCTAssertNil(fixture.model.codexResetCreditDetailsError)
         XCTAssertNil(fixture.model.codexResetOutcome)
-        XCTAssertEqual(fixture.model.codexResetCredits, 2)
+        XCTAssertEqual(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)), 2)
 
         attachPreview(
             CodexUsageResetSheet(confirmation: confirmation, viewModel: fixture.model)
@@ -217,7 +217,7 @@ final class CodexUsageResetTests: XCTestCase {
         let firstConfirmation = try await fixture.confirmation()
         await fixture.model.loadCodexResetCreditDetails(for: firstConfirmation)
         await fixture.auth.updateAccount(accountId: "account-b", email: "other@example.com")
-        fixture.model.codexSnapshots = [UsageSnapshot(
+        fixture.model.snapshots = [UsageSnapshot(
             provider: .codex, accountId: "account-b", used: 80, limit: 100,
             source: "test", resetCredits: 2
         )]
@@ -241,11 +241,12 @@ final class CodexUsageResetTests: XCTestCase {
         await fixture.model.loadCodexResetCreditDetails(for: firstConfirmation)
         let bundle = await fixture.auth.tokenBundle
         await fixture.auth.logout()
+        try fixture.setSignedIn(false)
 
-        let isAuthenticated = await fixture.model.codexIsAuthenticated
-        XCTAssertFalse(isAuthenticated)
+        fixture.model.reloadAccounts()
         XCTAssertNil(fixture.model.codexResetCreditDetails)
         await fixture.auth.setTokenBundle(bundle)
+        try fixture.setSignedIn(true)
         let confirmation = try await fixture.confirmation()
         await fixture.model.loadCodexResetCreditDetails(for: confirmation)
 
@@ -301,7 +302,7 @@ final class CodexUsageResetTests: XCTestCase {
         XCTAssertTrue(body["credit_id"] is NSNull)
         XCTAssertNotNil((body["redeem_request_id"] as? String).flatMap(UUID.init(uuidString:)))
         XCTAssertEqual(fixture.model.codexResetOutcome, .reset)
-        XCTAssertEqual(fixture.model.codexResetCredits, 1)
+        XCTAssertEqual(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)), 1)
         XCTAssertEqual(fixture.store.snapshots(for: .codex).first?.used, 0)
         XCTAssertEqual(fixture.store.snapshots(for: .codex).first?.resetCredits, 1)
         XCTAssertFalse(fixture.model.isResettingCodexUsage)
@@ -324,14 +325,14 @@ final class CodexUsageResetTests: XCTestCase {
         XCTAssertNil(fixture.model.codexResetOutcome)
 
         let reopenedModel = fixture.makeModel()
-        let retryValue = await reopenedModel.prepareCodexUsageReset()
+        let retryValue = await reopenedModel.prepareCodexUsageReset(for: AccountKey(provider: .codex))
         let retry = try XCTUnwrap(retryValue)
         await reopenedModel.resetCodexUsage(retry)
 
         XCTAssertEqual(requestIDs.count, 2)
         XCTAssertEqual(requestIDs.first, requestIDs.last)
         XCTAssertEqual(reopenedModel.codexResetOutcome, .alreadyRedeemed)
-        XCTAssertEqual(reopenedModel.codexResetCredits, 1)
+        XCTAssertEqual(reopenedModel.codexResetCredits(for: AccountKey(provider: .codex)), 1)
         XCTAssertNil(reopenedModel.codexResetError)
     }
 
@@ -371,7 +372,7 @@ final class CodexUsageResetTests: XCTestCase {
         XCTAssertEqual(fixture.model.codexResetOutcome, .reset)
         XCTAssertNil(fixture.model.codexResetError)
         XCTAssertNotNil(fixture.model.lastError)
-        XCTAssertNil(fixture.model.codexResetCredits)
+        XCTAssertNil(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)))
         XCTAssertTrue(fixture.store.snapshots(for: .codex).isEmpty)
     }
 
@@ -402,7 +403,7 @@ final class CodexUsageResetTests: XCTestCase {
             return Self.response(request, body: #"{"code":"reset"}"#)
         }
 
-        let demoConfirmation = await fixture.model.prepareCodexUsageReset()
+        let demoConfirmation = await fixture.model.prepareCodexUsageReset(for: AccountKey(provider: .codex))
         await fixture.model.loadCodexResetCreditDetails(for: confirmation)
         await fixture.model.resetCodexUsage(confirmation)
 
@@ -421,7 +422,7 @@ final class CodexUsageResetTests: XCTestCase {
             await fixture.model.resetCodexUsage(confirmation)
 
             XCTAssertEqual(fixture.model.codexResetOutcome, expected)
-            XCTAssertNil(fixture.model.codexResetCredits)
+            XCTAssertNil(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)))
         }
     }
 
@@ -448,13 +449,13 @@ final class CodexUsageResetTests: XCTestCase {
     func testResetCardHidesForUnavailableOrInvalidCounts() throws {
         let fixture = try Fixture()
         for count in [nil, 0, -1, 0.5, .infinity, .nan] as [Double?] {
-            fixture.model.codexSnapshots = [UsageSnapshot(
+            fixture.model.snapshots = [UsageSnapshot(
                 provider: .codex, used: 80, limit: 100, source: "test", resetCredits: count
             )]
-            XCTAssertNil(fixture.model.codexResetCredits)
+            XCTAssertNil(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)))
         }
-        fixture.model.codexSnapshots = fixture.store.snapshots(for: .codex)
-        XCTAssertEqual(fixture.model.codexResetCredits, 2)
+        fixture.model.snapshots = fixture.store.snapshots(for: .codex)
+        XCTAssertEqual(fixture.model.codexResetCredits(for: AccountKey(provider: .codex)), 2)
     }
 
     private nonisolated static func response(_ request: URLRequest, status: Int = 200, body: String) -> (HTTPURLResponse, Data) {
@@ -527,6 +528,7 @@ private final class Fixture {
     let auth = ResetAuthProvider()
     let clock = ResetTestClock()
     let provider: PrivateCodexUsageProvider
+    let storage = CredentialStorage.inMemory()
     lazy var model = makeModel()
 
     init() throws {
@@ -543,21 +545,37 @@ private final class Fixture {
             backendBaseURL: URL(string: "https://example.test/backend-api")!,
             session: URLSession(configuration: configuration)
         )
+        try setSignedIn(true)
+    }
+
+    /// The registry only needs the item to exist; `auth` holds the session.
+    func setSignedIn(_ isSignedIn: Bool) throws {
+        let name = AccountKey(provider: .codex).credentialItemName
+        if isSignedIn {
+            try storage.saveItem("{}", name)
+        } else {
+            try storage.deleteItem(name)
+        }
     }
 
     func makeModel() -> DashboardViewModel {
         let clock = clock
+        let provider = provider
         return DashboardViewModel(
             usageStore: store,
             demoModeStore: DemoModeStore(defaults: defaults),
-            codexProvider: provider,
+            registry: AccountRegistry(
+                storage: storage,
+                usageStore: store,
+                makeCodexUsageProvider: { _ in provider }
+            ),
             resetRequestStore: CodexResetRequestStore(defaults: defaults),
             now: { clock.now }
         )
     }
 
     func confirmation() async throws -> CodexUsageResetConfirmation {
-        let value = await model.prepareCodexUsageReset()
+        let value = await model.prepareCodexUsageReset(for: AccountKey(provider: .codex))
         return try XCTUnwrap(value)
     }
 

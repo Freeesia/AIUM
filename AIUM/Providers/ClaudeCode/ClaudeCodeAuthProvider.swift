@@ -32,7 +32,6 @@ struct ClaudeCodeOAuthConfig {
     static let loopbackCallbackPath = "/callback"
     static let callbackScheme = "aium-claude-code"
 
-    static let keychainService = "com.studiofreesia.aium"
     static let keychainAccount = "claude_code_token_bundle"
 
     static var clientId: String? {
@@ -204,29 +203,18 @@ struct ClaudeCodeTokenPersistence: Sendable {
         self.delete = delete
     }
 
-    static let keychain = ClaudeCodeTokenPersistence(
-        id: "keychain:\(ClaudeCodeOAuthConfig.keychainService):\(ClaudeCodeOAuthConfig.keychainAccount)",
-        load: {
-            try KeychainHelper.loadCodable(
-                ClaudeCodeTokenBundle.self,
-                service: ClaudeCodeOAuthConfig.keychainService,
-                account: ClaudeCodeOAuthConfig.keychainAccount
-            )
-        },
-        save: { bundle in
-            try KeychainHelper.saveCodable(
-                bundle,
-                service: ClaudeCodeOAuthConfig.keychainService,
-                account: ClaudeCodeOAuthConfig.keychainAccount
-            )
-        },
-        delete: {
-            try? KeychainHelper.delete(
-                service: ClaudeCodeOAuthConfig.keychainService,
-                account: ClaudeCodeOAuthConfig.keychainAccount
-            )
-        }
-    )
+    static let keychain = stored(AccountKey(provider: .claudeCode), in: .keychain)
+
+    /// Stores the credentials of one account.
+    static func stored(_ account: AccountKey, in storage: CredentialStorage) -> ClaudeCodeTokenPersistence {
+        let name = account.credentialItemName
+        return ClaudeCodeTokenPersistence(
+            id: "\(storage.id):\(name)",
+            load: { try storage.load(ClaudeCodeTokenBundle.self, name: name) },
+            save: { try storage.save($0, name: name) },
+            delete: { try? storage.deleteItem(name) }
+        )
+    }
 }
 
 struct ClaudeCodeTokenResponse: Decodable {
